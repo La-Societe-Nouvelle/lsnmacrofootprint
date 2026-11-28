@@ -122,7 +122,7 @@ build_wat_obs_accounts <- function(
 
   # Achats de E36 national par les branches (hors E36 : ventes entre distributeurs)
   e36_purchases_data <- map_dfr(years$year, function(year_i) {
-    load_local_figaro_intermediate_inputs(year_i) %>%
+    load_local_figaro_intermediate_inputs(year_i, resource_industries = "E36") %>%
       filter(
         resource_industry == "E36",
         use_country == resource_country,

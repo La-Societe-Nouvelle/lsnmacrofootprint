@@ -264,9 +264,18 @@ branche dans le PIB, la structure globale de l'economie (ecart entre les parts
 de production de toutes les branches) et le niveau de developpement (log du PIB
 par habitant en PPA, Banque mondiale, cache `WB_NY.GDP.PCAP.PP.KD.csv`; `FIGW1`
 prend l'agregat des pays a revenu faible et intermediaire). Chaque distance est
-rapportee a sa mediane parmi les candidats. Le score de similarite est adouci
+rapportee a sa mediane parmi les candidats. Un critere non calculable est ignore
+et les poids restants sont renormalises (la part dans le PIB l'est lorsque la VA
+nette de la branche est negative ou nulle). Le score de similarite est adouci
 (`1 / (distance + mediane des 5 plus petites distances)`), pour les deux methodes
 de choix des donneurs, afin de ne pas concentrer le poids sur un seul pays.
+Les pays donneurs (5 au plus) sont choisis une fois par serie pays x branche,
+parmi les pays dont la serie est complete (`complete_series()` est applique
+avant). Chaque annee manquante recoit la moyenne ponderee des valeurs (ou
+intensites) des donneurs la meme annee ; pour une intensite, si aucun donneur
+n'a de production cette annee, la moyenne sur l'ensemble de la periode. Une
+production (ou VA) nulle du pays a completer donne une valeur nulle. Le nombre
+de processus paralleles se regle par l'option `similarity_proxy_workers`.
 
 ## Comptes tendanciels
 

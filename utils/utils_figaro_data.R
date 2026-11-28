@@ -100,12 +100,22 @@ load_local_figaro_main_aggregates <- function(
 }
 
 load_local_figaro_intermediate_inputs <- function(
-  year_i
+  year_i,
+  resource_industries = NULL
 ) {
   intermediate_inputs_filename <- paste0("figaro_intermediate_inputs_", year_i, ".parquet")
   intermediate_inputs_filepath <- file.path("data_figaro/", intermediate_inputs_filename)
 
-  intermediate_inputs <- read_parquet(intermediate_inputs_filepath) %>%
+  intermediate_inputs <- read_parquet(intermediate_inputs_filepath, as_data_frame = FALSE)
+
+  # Branches fournisseuses filtrees avant chargement en memoire (optionnel).
+  if (!is.null(resource_industries)) {
+    intermediate_inputs <- intermediate_inputs %>%
+      filter(resource_industry %in% resource_industries)
+  }
+
+  intermediate_inputs <- intermediate_inputs %>%
+    collect() %>%
     mutate(
       year = year_i,
       use_id = paste0(use_country, "_", use_industry),
