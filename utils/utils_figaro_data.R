@@ -99,6 +99,13 @@ load_local_figaro_main_aggregates <- function(
     select(id, year, country, industry, aggregate, value)
 }
 
+# Base de repartition d'un groupe de branches (ex. activite source -> branches
+# FIGARO), choisie sur l'ensemble des annees du groupe : NVA si toutes ses
+# valeurs sont positives, sinon GVA, sinon PRD (parts jamais negatives).
+get_split_base <- function(NVA, GVA, PRD) {
+  if (isTRUE(all(NVA > 0))) NVA else if (isTRUE(all(GVA > 0))) GVA else PRD
+}
+
 load_local_figaro_intermediate_inputs <- function(
   year_i,
   resource_industries = NULL

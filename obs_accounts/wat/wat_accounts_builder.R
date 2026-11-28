@@ -118,7 +118,7 @@ build_wat_obs_accounts <- function(
   main_aggregates_data <- main_aggregates_data_raw %>%
     filter(industry != "TOTAL") %>%
     pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, NVA)
+    select(country, industry, year, NVA, GVA, PRD)
 
   # Achats de E36 national par les branches (hors E36 : ventes entre distributeurs)
   e36_purchases_data <- map_dfr(years$year, function(year_i) {
@@ -166,13 +166,13 @@ build_wat_obs_accounts <- function(
 
   if (verbose) cat("Building FIGARO accounts...\n")
 
-  # use VA to split impacts between FIGARO industries
+  # use VA to split impacts between FIGARO industries (NVA, sinon GVA, sinon PRD)
   va_distribution_oecd_industries <- table_passage_ocde_data %>%
     merge(main_aggregates_data) %>%
+    group_by(country, oecd_industry) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>%
     group_by(year, country, oecd_industry) %>%
-    mutate(
-      share_oecd_industry = NVA / sum(NVA, na.rm = TRUE), # /!\ if VA < 0 !
-    ) %>%
+    mutate(share_oecd_industry = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, oecd_industry, share_oecd_industry)
 
@@ -202,8 +202,10 @@ build_wat_obs_accounts <- function(
   va_distribution_aquastat <- table_passage_aquastat_data %>%
     filter(oecd_industry %in% c("A", "BCF")) %>%
     merge(main_aggregates_data) %>%
+    group_by(country, oecd_industry) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>% # NVA, sinon GVA, sinon PRD
     group_by(year, country, oecd_industry) %>%
-    mutate(share_oecd_industry = NVA / sum(NVA, na.rm = TRUE)) %>%
+    mutate(share_oecd_industry = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, oecd_industry, share_oecd_industry)
 

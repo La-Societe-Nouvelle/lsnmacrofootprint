@@ -96,7 +96,7 @@ build_was_obs_accounts <- function(
   main_aggregates_data <- main_aggregates_data_raw %>%
     filter(industry != "TOTAL") %>%
     pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, NVA)
+    select(country, industry, year, NVA, GVA, PRD)
 
   if (verbose) cat("FIGARO data loaded\n")
 
@@ -126,10 +126,10 @@ build_was_obs_accounts <- function(
   # use VA to split impacts between FIGARO industries
   va_distribution_eurostat_nace_r2 <- eurostat_correspondence_table_nace_r2 %>%
     merge(main_aggregates_data) %>%
+    group_by(country, nace_r2) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>% # NVA, sinon GVA, sinon PRD
     group_by(year, country, nace_r2) %>%
-    mutate(
-      share_nace_r2 = NVA / sum(NVA, na.rm = TRUE), # /!\ if VA < 0 !
-    ) %>%
+    mutate(share_nace_r2 = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, nace_r2, share_nace_r2)
 
@@ -148,10 +148,10 @@ build_was_obs_accounts <- function(
   # use VA to split impacts between FIGARO industries
   va_distribution_oecd_activities <- table_passage_ocde_data %>%
     merge(main_aggregates_data) %>%
+    group_by(country, oecd_activity, oecd_activity_level) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>% # NVA, sinon GVA, sinon PRD
     group_by(year, country, oecd_activity, oecd_activity_level) %>%
-    mutate(
-      share_oecd_activity = NVA / sum(NVA, na.rm = TRUE), # /!\ if VA < 0 !
-    ) %>%
+    mutate(share_oecd_activity = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, oecd_activity, oecd_activity_level, share_oecd_activity)
 

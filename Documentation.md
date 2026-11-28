@@ -242,6 +242,11 @@ L'extension conserve son perimetre actuel, limite a 2024. Le chargeur OCDE
 reutilise le cache de production `oecd_aea_<debut>_<fin>.csv`, y compris pour un
 controle portant sur une partie de sa periode, ou l'ancien `DSD_AEA_GHG.csv`.
 
+Pour KNW, WAS et WAT, la repartition d'une activite source entre branches
+FIGARO utilise `get_split_base()` (`utils/utils_figaro_data.R`) : la NVA si
+toutes ses valeurs sont positives sur la periode pour le pays et l'activite,
+sinon la GVA, sinon la production. Les parts ne sont donc jamais negatives.
+
 Pour MAT, le reste du monde FIGARO (`FIGW1`) est calcule en residu : total
 mondial UNEP (`World`) moins la somme des pays FIGARO, par categorie de matiere.
 Les entites historiques UNEP ramenees au meme code pays (USSR/RU, Sudan
