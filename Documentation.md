@@ -197,10 +197,11 @@ la plage d'annees presente dans le cache par celle demandee.
 
 Ces rapports mesurent la disponibilite des donnees chargees avant imputation.
 Les sources reparties par NVA sont controlees avant cette repartition: le rapport
-ne valide pas ses poids. GEQ et les couts CVT de KNW reprennent la selection des
-annees les plus proches appliquee par leurs builders. Le rapport peut donc
+ne valide pas ses poids. Les couts CVT de KNW reprennent la selection des
+annees les plus proches appliquee par leur builder. Le rapport peut donc
 montrer une couverture pour une annee utilisant des donnees d'une autre annee.
-Le chargeur ILOSTAT IDR conserve les libelles d'annees source de son calcul actuel.
+Les chargeurs ILOSTAT de GEQ et IDR ne retiennent que les annees observees ; les
+annees manquantes d'un pays sont completees par `complete_series()`.
 Les conversions monetaires ANBERD sont appliquees apres chargement par le builder;
 leur controle ne telecharge pas de taux de change. ANBERD est charge en monnaie
 nationale (`XDC`, cache `DSD_ANBERD_XDC.csv`) puis converti en euros au taux de
