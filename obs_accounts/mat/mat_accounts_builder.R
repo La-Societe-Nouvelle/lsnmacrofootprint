@@ -4,7 +4,12 @@
 #' Environmental FIGARO accounts builder for raw material extraction (MAT)
 #'
 #' Main sources :
-#'   - UNEP material‑flow data
+#'   - Eurostat economy-wide material flow accounts (env_ac_mfa), European countries
+#'   - UNEP material‑flow data, other countries and FIGW1
+#'
+#' One source per series (country x material category): Eurostat when the
+#' series has at least one Eurostat value, else UNEP. Missing years are
+#' completed within the selected source (complete_series), never by the other.
 #'
 #' Output data
 #'   Accounts are in tonnes
@@ -83,12 +88,37 @@ build_mat_obs_accounts <- function(
   unep_data <- load_unep_mat_source(years$year, use_temp_data, verbose)
 
   # -------------------------------------------------------------------
+  # Eurostat data (European countries)
+
+  eurostat_data <- load_eurostat_mat_source(years$year, use_temp_data, verbose)
+
+  # -------------------------------------------------------------------
+  # One source per series (country x category), completed within the source
+
+  eurostat_series <- eurostat_data %>%
+    distinct(country, category)
+
+  selected_mat_data <- bind_rows(
+    eurostat_data %>% select(year, country, category, value),
+    unep_data %>%
+      select(year, country, category, value) %>%
+      anti_join(eurostat_series, by = c("country", "category"))
+  )
+
+  mat_data <- selected_mat_data %>%
+    distinct(country, category) %>%
+    crossing(years) %>%
+    left_join(selected_mat_data, by = c("year", "country", "category")) %>%
+    complete_series(serie_pkey = c("country", "category"), min_value = 0) %>%
+    select(year, country, category, value)
+
+  # -------------------------------------------------------------------
   # Building MAT impact vector & Fill missing values by similarity
 
   if (verbose) cat("Building FIGARO accounts...\n")
 
   # direct extraction by sector
-  sector_extraction <- unep_data %>%
+  sector_extraction <- mat_data %>%
     mutate(
       sector = case_when(
         category %in% c("Biomass") ~ "A",
