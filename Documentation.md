@@ -248,11 +248,20 @@ FIGARO utilise `get_split_base()` (`utils/utils_figaro_data.R`) : la NVA si
 toutes ses valeurs sont positives sur la periode pour le pays et l'activite,
 sinon la GVA, sinon la production. Les parts ne sont donc jamais negatives.
 
-Regle de choix des sources : une seule source par serie, sans alternance d'une
-annee a l'autre. Pour MAT (serie pays x categorie de matiere),
+Pour WAS, la categorie OCDE `T98` (dechets des menages pour compte propre) est
+exclue de la table de passage : comme `EP_HH` chez Eurostat, ce sont des dechets
+de consommation finale, non rattaches a une branche.
+
+Regle de choix des sources (MAT, WAS) : une seule source par serie, sans
+alternance d'une annee a l'autre. Pour MAT (serie pays x categorie de matiere),
 Eurostat `env_ac_mfa` (cache `env_ac_mfa_de.csv`, pays europeens) si la serie a
 au moins une valeur Eurostat, sinon UNEP ; les annees manquantes sont completees
-dans la source retenue par `complete_series()`.
+dans la source retenue par `complete_series()`. Pour WAS (serie pays x branche),
+Eurostat si la serie a au moins une valeur Eurostat, sinon OCDE ; les annees
+impaires (Eurostat est biennal) sont completees par `complete_series()`.
+Le Royaume-Uni (`UK` chez Eurostat, 2010-2018) est rattache a `GB`. Les donnees
+OCDE de la Russie, erratiques, sont ecartees : la Russie est imputee par
+similarite.
 
 Pour MAT, le reste du monde FIGARO (`FIGW1`) est calcule en residu : total
 mondial UNEP (`World`) moins la somme des pays FIGARO, par categorie de matiere.

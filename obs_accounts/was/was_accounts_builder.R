@@ -110,7 +110,10 @@ build_was_obs_accounts <- function(
   # -------------------------------------------------------------------
   # OECD data
 
-  oecd_data <- load_oecd_was_source(years$year, use_temp_data, verbose)
+  # Russie ecartee : series OCDE erratiques (ex. categorie "_O" : 16,9 Mt en 2010,
+  # 104,8 Mt en 2011, 18,3 Mt en 2012). Ses valeurs sont imputees par similarite.
+  oecd_data <- load_oecd_was_source(years$year, use_temp_data, verbose) %>%
+    filter(country != "RU")
 
   # -------------------------------------------------------------------
   # Building WAS impact vector
@@ -170,7 +173,9 @@ build_was_obs_accounts <- function(
   # -------------------------
   # Accounts data
 
-  # init accounts data with eurostat (priority) or oecd data
+  # Une source par serie (pays x branche) : Eurostat si la serie a au moins une
+  # valeur Eurostat, sinon OCDE. Les annees manquantes (Eurostat est biennal)
+  # sont completees dans la serie par complete_series(), pas par l'autre source.
   figaro_was_accounts_raw <- figaro_industries %>%
     merge(figaro_countries) %>%
     crossing(years) %>%
@@ -182,9 +187,12 @@ build_was_obs_accounts <- function(
       oecd_was_accounts,
       by = c("year", "country", "industry")
     ) %>%
+    group_by(country, industry) %>%
+    mutate(use_eurostat = any(!is.na(eurostat_value))) %>%
+    ungroup() %>%
     mutate(
-      value = if_else(!is.na(eurostat_value), eurostat_value, oecd_value),
-      flag = if_else(!is.na(eurostat_flag), eurostat_flag, oecd_flag),
+      value = if_else(use_eurostat, eurostat_value, oecd_value),
+      flag = if_else(use_eurostat, eurostat_flag, oecd_flag),
     ) %>%
     select(year, country, industry, value, flag)
 
