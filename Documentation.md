@@ -165,7 +165,7 @@ delimites par des points-virgules.
 | HAZ | Quantites et unites de production PRODCOM. |
 | IDR | Fichiers BTS de l'Insee et parts de remuneration ILOSTAT par decile. |
 | KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
-| MAT | Extraction domestique UNEP, par categorie de matieres. |
+| MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse. |
 | NRG | Comptes Eurostat et donnees JRC de reference. |
 | SOC | Masses salariales URSSAF, dont le champ ESS. |
 | WAS | Production de dechets Eurostat et OCDE. |
@@ -283,7 +283,11 @@ Le Royaume-Uni (`UK` chez Eurostat, 2010-2018) est rattache a `GB`. Les donnees
 OCDE de la Russie, erratiques, sont ecartees : la Russie est imputee par
 similarite.
 
-Pour MAT, le reste du monde FIGARO (`FIGW1`) est calcule en residu : total
+Pour MAT, la biomasse est affectee directement par sous-categorie : cultures,
+residus de recolte, fourrages et biomasse paturee (et chasse et cueillette
+Eurostat, MF143) -> A01 ; bois -> A02 ; peche et autres prelevements aquatiques
+(UNEP : prelevements sauvages) -> A03. Les autres categories vont a B.
+Le reste du monde FIGARO (`FIGW1`) est calcule en residu : total
 mondial UNEP (`World`) moins la somme des pays FIGARO, par categorie de matiere.
 Les entites historiques UNEP ramenees au meme code pays (USSR/RU, Sudan
 (Former)/SD...) sont agregees.

@@ -6,6 +6,10 @@
 # =============================================================================
 # 1. UNEP : extraction domestique de matieres
 # =============================================================================
+# Export detaille (13 categories) regroupe en categories MAT : biomasse par
+# branche (A01 : cultures, residus de recolte, fourrages et biomasse paturee ;
+# A02 : bois ; A03 : prelevements sauvages - peche, chasse et cueillette),
+# combustibles fossiles, minerais metalliques, mineraux non metalliques.
 
 load_unep_mat_source <- function(
   years,
@@ -19,9 +23,9 @@ load_unep_mat_source <- function(
   # --- Lecture du cache ou acquisition explicite -----------------------------
 
   raw_data <- read_accounts_source_cache(
-    file.path(download_dir, "mfa4.csv"),
+    file.path(download_dir, "mfa13.csv"),
     function() {
-      read.csv("https://unep-irp-resourcepanel.resource-use.global/mfa4/export?flowTypes[0]=DE")
+      read.csv("https://unep-irp-resourcepanel.resource-use.global/mfa13/export?flowTypes[0]=DE")
     },
     c("Country", "Flow.code", "Flow.unit", "Category"),
     use_temp_data,
@@ -38,16 +42,25 @@ load_unep_mat_source <- function(
       names_to = "year",
       values_to = "value"
     ) %>%
+    mutate(
+      category = case_when(
+        Category %in% c("Crops", "Crop Residues", "Grazed biomass and fodder crops") ~ "Biomass A01",
+        Category == "Wood" ~ "Biomass A02",
+        Category == "Wild catch and harvest" ~ "Biomass A03",
+        Category %in% c("Coal", "Natural Gas", "Petroleum", "Oil shale and tar sands") ~ "Fossil fuels",
+        Category %in% c("Ferrous ores", "Non-ferrous ores") ~ "Metal ores",
+        startsWith(Category, "Non-metallic minerals") ~ "Non-metallic minerals"
+      )
+    ) %>%
     filter(
       Flow.code == "DE",
       Flow.unit == "t",
-      Category %in% c("Biomass", "Fossil fuels", "Metal ores", "Non-metallic minerals")
+      !is.na(category)
     ) %>%
     mutate(
       year = sub("^X", "", year),
       country = countrycode(Country, 'country.name', 'iso2c', nomatch = NULL),
       flow = Flow.code,
-      category = Category,
       unit = "T"
     ) %>%
     filter(year %in% years$year) %>%
@@ -93,7 +106,9 @@ load_unep_mat_source <- function(
 # =============================================================================
 # 2. Eurostat : extraction domestique (env_ac_mfa), pays europeens
 # =============================================================================
-# Sortie : year, country, category (categories UNEP), value (tonnes).
+# Sortie : year, country, category (categories MAT, voir UNEP), value (tonnes).
+# Biomasse : MF11, MF12 et MF143 (chasse et cueillette) -> A01 ; MF13 -> A02 ;
+# MF141 et MF142 (peche, autres animaux et plantes aquatiques) -> A03.
 
 load_eurostat_mat_source <- function(
   years,
@@ -126,27 +141,27 @@ load_eurostat_mat_source <- function(
   ) %>%
     transmute(country = figaro_country, geo)
 
-  # --- Categories MF1 a MF4, en tonnes -----------------------------------------
+  # --- Sous-categories de biomasse et categories MF2 a MF4, en tonnes ----------
 
   raw_data %>%
+    mutate(
+      category = case_when(
+        material %in% c("MF11", "MF12", "MF143") ~ "Biomass A01",
+        material == "MF13" ~ "Biomass A02",
+        material %in% c("MF141", "MF142") ~ "Biomass A03",
+        material == "MF2" ~ "Metal ores",
+        material == "MF3" ~ "Non-metallic minerals",
+        material == "MF4" ~ "Fossil fuels"
+      )
+    ) %>%
     filter(
       indic_env == "DE",
       unit == "THS_T",
-      material %in% c("MF1", "MF2", "MF3", "MF4"),
+      !is.na(category),
       TIME_PERIOD %in% years,
       !is.na(OBS_VALUE)
     ) %>%
     inner_join(geo, by = "geo") %>%
-    transmute(
-      year = as.character(TIME_PERIOD),
-      country,
-      category = recode(
-        material,
-        MF1 = "Biomass",
-        MF2 = "Metal ores",
-        MF3 = "Non-metallic minerals",
-        MF4 = "Fossil fuels"
-      ),
-      value = as.numeric(OBS_VALUE) * 1e3
-    )
+    group_by(year = as.character(TIME_PERIOD), country, category) %>%
+    summarise(value = sum(as.numeric(OBS_VALUE)) * 1e3, .groups = "drop")
 }
