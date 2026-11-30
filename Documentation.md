@@ -361,15 +361,28 @@ Les sorties sont ecrites dans:
 accounts_tgt_<indic>.csv
 ```
 
-Les coefficients annuels des cibles MAT/WAS (2030) et GEQ/SOC (2050) utilisent
-la duree entre la derniere annee observee et l'annee objectif. Par exemple, une
-base 2024 et une cible 2030 representent six periodes annuelles, de 2025 a 2030.
+Les cibles ne concernent que la France et vont jusqu'a l'annee `horizon` des
+builders (2030 par defaut). Les coefficients annuels des cibles
+MAT/WAS/KNW/NRG (2030) et GEQ/SOC (2050) utilisent la duree entre la derniere
+annee observee et l'annee objectif ; les cibles 2030 sont maintenues au-dela.
+Par exemple, une base 2024 et une cible 2030 representent six periodes
+annuelles, de 2025 a 2030.
+
+La cible GHG France suit la SNBC 3 (trajectoires annuelles par secteur, nettes du
+CCS fossile, `tgt_accounts/ghg/snbc3_detail.csv`, feuille "Resultats detailles
+GES" du tableur officiel SNBC 3 mise en format long) : cible = derniere
+observation x evolution du secteur SNBC
+depuis l'annee observee (`snbc3_sector_lines.csv`,
+`snbc3_correspondence_table.csv`). Elle n'est pas soumise aux contraintes de
+monotonie, la SNBC prevoyant des hausses temporaires pour certains secteurs.
+
 La cible WAS vaut 95 % de l'intensite de 2010 (`value / NVA`), puis les intensites
 projetees sont reconverties en volumes avec la NVA de chaque annee.
 
 Apres reprise des tendances pour les pays etrangers, les contraintes de
 monotonie (`cummin`/`cummax`) et les bornes par rapport a la base s'appliquent
-encore a ces pays. Le resultat final peut donc differer de la tendance.
+encore a ces pays. Le resultat final peut donc differer de la tendance. Pour GHG,
+la France suit la SNBC 3 sans ces contraintes.
 
 Pour les comptes SOC observes, une masse salariale totale nulle ou negative
 donne une part ESS de zero.
