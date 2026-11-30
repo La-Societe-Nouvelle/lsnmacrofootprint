@@ -186,8 +186,18 @@ load_oecd_ghg_source <- function(
 }
 
 # =============================================================================
-# 3. Extension des comptes : estimation EDGAR / AEA
+# 3. Extension des comptes : prolongement d'Eurostat par l'evolution EDGAR
 # =============================================================================
+# Annees estimees : derniere annee d'env_ac_ghgfp + 1 a N-1, parmi les annees
+# demandees. Pour chaque pays x branche ayant une valeur Eurostat la derniere
+# annee : valeur = Eurostat (derniere annee) x estimation EDGAR (annee) /
+# estimation EDGAR (derniere annee). Le niveau reste celui d'Eurostat ; seule
+# l'evolution vient de l'estimation EDGAR (estimate_ghg_from_edgar, sans comptes
+# officiels, meme methode pour tous les pays). Evolution incalculable (estimation
+# nulle) : evolution du pays. Pays de l'UE : evolutions par branche recalees pour
+# que le total du pays suive l'evolution des emissions trimestrielles Eurostat
+# (env_ac_aigg_q, branches et menages). Pays sans serie Eurostat (ex. ME) : non
+# estimes.
 
 load_estimated_ghg_source <- function(
   years,
@@ -196,24 +206,35 @@ load_estimated_ghg_source <- function(
   allow_download = TRUE
 ) {
 
-  # --- Perimetre actuel de l'extension : 2024 uniquement -----------------------
-  # Retourner une table vide si cette annee n'est pas demandee.
+  empty_data <- tibble(
+    year = character(),
+    country = character(),
+    industry = character(),
+    value = double(),
+    unit = character()
+  )
 
-  if (!"2024" %in% as.character(years)) {
-    return(tibble(
-      year = character(),
-      country = character(),
-      industry = character(),
-      value = double(),
-      unit = character()
-    ))
+  # --- Annees a estimer ---------------------------------------------------------
+
+  eurostat_data <- load_eurostat_ghg_source(years, use_temp_data, verbose, allow_download)
+  eurostat_last_year <- max(as.integer(eurostat_data$year))
+  current_year <- as.integer(format(Sys.Date(), "%Y"))
+
+  extension_years <- if (eurostat_last_year + 1 <= current_year - 1) {
+    intersect(as.character(seq(eurostat_last_year + 1, current_year - 1)), as.character(years))
+  } else {
+    character()
   }
 
-  # --- Lecture des estimations ou calcul de l'extension si autorise -----------
+  if (length(extension_years) == 0) return(empty_data)
+
+  # --- Estimations EDGAR (derniere annee Eurostat et annees a estimer) ----------
   # Un controle local lit le cache ; le calcul EDGAR requiert un rafraichissement.
 
-  data <- read_accounts_source_cache(
-    file.path(download_dir, "estimated_ghg_accounts.csv"),
+  estimate_years <- c(as.character(eurostat_last_year), extension_years)
+
+  estimates <- read_accounts_source_cache(
+    file.path(download_dir, paste0("estimated_ghg_edgar_", paste(estimate_years, collapse = "_"), ".csv")),
     function() {
       source(
         "obs_accounts/ghg/extended-eurostat-ghg-accounts/ghg_accounts_extensions.R",
@@ -221,28 +242,118 @@ load_estimated_ghg_source <- function(
       )
 
       estimate_ghg_from_edgar(
-        years = "2024",
+        years = estimate_years,
         use_temp_data = use_temp_data,
-        verbose = verbose
+        verbose = verbose,
+        official_aea = FALSE
       )
     },
     c("year", "country", "industry", "value", "unit"),
     use_temp_data,
     allow_download
-  )
+  ) %>%
+    transmute(year = as.character(year), country, industry, estimate = value) %>%
+    filter(industry != "HH", !is.na(estimate))
 
-  # --- Conversion THS_TCO2E -> TCO2E ------------------------------------------
-  # L'extension produit des milliers de tonnes, convertis ici en tonnes.
+  base_estimates <- estimates %>%
+    filter(year == as.character(eurostat_last_year)) %>%
+    select(country, industry, base_estimate = estimate)
 
-  data %>%
-    filter(as.character(year) %in% as.character(years), !is.na(value)) %>%
+  # --- Prolongement des series Eurostat -----------------------------------------
+
+  base_eurostat <- eurostat_data %>%
+    filter(year == as.character(eurostat_last_year)) %>%
+    select(country, industry, base_value = value)
+
+  growth <- estimates %>%
+    filter(year %in% extension_years) %>%
+    inner_join(base_estimates, by = c("country", "industry")) %>%
+    group_by(year, country) %>%
+    mutate(country_growth = sum(estimate) / sum(base_estimate)) %>%
+    ungroup() %>%
+    mutate(
+      industry_growth = estimate / base_estimate,
+      growth = if_else(is.finite(industry_growth), industry_growth, country_growth)
+    ) %>%
+    filter(is.finite(growth)) %>%
+    select(year, country, industry, growth)
+
+  # Evolution trimestrielle Eurostat du total pays (UE), depuis la derniere annee
+  quarterly_growth <- load_eurostat_quarterly_ghg_source(
+    c(as.character(eurostat_last_year), extension_years),
+    use_temp_data, verbose, allow_download
+  ) %>%
+    group_by(country) %>%
+    mutate(quarterly_growth = value / value[year == as.character(eurostat_last_year)][1]) %>%
+    ungroup() %>%
+    filter(year %in% extension_years, is.finite(quarterly_growth)) %>%
+    select(year, country, quarterly_growth)
+
+  base_eurostat %>%
+    inner_join(growth, by = c("country", "industry"), relationship = "one-to-many") %>%
+    left_join(quarterly_growth, by = c("year", "country")) %>%
+    group_by(year, country) %>%
+    mutate(
+      calibration = if_else(
+        is.na(quarterly_growth),
+        1,
+        sum(base_value) * quarterly_growth / sum(base_value * growth)
+      )
+    ) %>%
+    ungroup() %>%
     transmute(
-      year = as.character(year),
+      year,
       country,
       industry,
-      value = value * 1e3,
+      value = base_value * growth * calibration,
       unit = "TCO2E"
     )
+}
+
+# --- Emissions trimestrielles Eurostat (env_ac_aigg_q) ------------------------
+# Total pays (branches et menages, TOTAL_HH), non desaisonnalise, en milliers de
+# tonnes CO2e, somme des quatre trimestres. Annees incompletes ecartees.
+# Sortie : year, country, value.
+
+load_eurostat_quarterly_ghg_source <- function(
+  years,
+  use_temp_data = TRUE,
+  verbose = FALSE,
+  allow_download = TRUE
+) {
+
+  data <- read_accounts_source_cache(
+    file.path(download_dir, "env_ac_aigg_q.csv"),
+    function() get_eurostat(
+      "env_ac_aigg_q",
+      filters = list(s_adj = "NSA", unit = "THS_T", airpol = "GHG", nace_r2 = "TOTAL_HH"),
+      cache = FALSE
+    ),
+    c("s_adj", "nace_r2", "airpol", "unit", "geo", "TIME_PERIOD", "OBS_VALUE"),
+    use_temp_data,
+    allow_download,
+    # Noms time/values harmonises ; trimestre conserve (date du premier jour).
+    normalize = function(data) {
+      names(data)[names(data) == "time"] <- "TIME_PERIOD"
+      names(data)[names(data) == "values"] <- "OBS_VALUE"
+      data
+    }
+  )
+
+  data %>%
+    mutate(
+      TIME_PERIOD = as.character(TIME_PERIOD),
+      year = substr(TIME_PERIOD, 1, 4),
+      country = if_else(geo == "EL", "GR", geo)
+    ) %>%
+    filter(
+      s_adj == "NSA", unit == "THS_T", airpol == "GHG", nace_r2 == "TOTAL_HH",
+      year %in% as.character(years), !is.na(OBS_VALUE)
+    ) %>%
+    group_by(year, country) %>%
+    summarise(value = sum(as.numeric(OBS_VALUE)), n_quarters = n_distinct(TIME_PERIOD), .groups = "drop") %>%
+    filter(n_quarters == 4) %>%
+    select(year, country, value)
 }
 
 # =============================================================================

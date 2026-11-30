@@ -239,7 +239,27 @@ dans les builders et leurs utilitaires.
 Pour GHG, la synthese retient Eurostat, puis l'extension, puis l'OCDE pour chaque
 cle `(year, country, industry)`. Le rapport inclut `estimated` pour la couverture
 de l'extension et `selected_sources` pour les lignes effectivement retenues.
-L'extension conserve son perimetre actuel, limite a 2024. Le chargeur OCDE
+L'extension couvre les annees demandees comprises entre la derniere annee
+d'`env_ac_ghgfp` + 1 et l'annee precedant l'annee courante ; elle est vide si
+Eurostat est a jour. Elle prolonge les series Eurostat par l'evolution d'une
+estimation EDGAR (`estimate_ghg_from_edgar(official_aea = FALSE)`, meme methode
+pour tous les pays, cache `estimated_ghg_edgar_<annees>.csv`) : valeur = Eurostat
+(derniere annee) x estimation (annee) / estimation (derniere annee Eurostat), par
+pays et branche (evolution du pays si celle de la branche est incalculable). Pour
+les pays de l'UE, les evolutions par branche sont recalees pour que le total du
+pays suive l'evolution des emissions trimestrielles Eurostat (`env_ac_aigg_q`,
+total branches et menages, cache `env_ac_aigg_q.csv`). Les pays sans serie
+Eurostat (ME) ne sont pas estimes. Les valeurs de l'extension sont signalees `e`.
+EDGAR : version `EDGAR_2026_GHG` ; une annee absente d'un fichier (gaz
+fluores 2025) reprend la derniere annee disponible. Les donnees OCDE de transport
+aerien et maritime non encore publiees sont reconduites depuis la derniere annee
+(aerien : x evolution mondiale de l'aviation EDGAR). L'agregat EDGAR
+Serbie-Montenegro (`SCG`) est reparti entre RS et ME au prorata de leur
+production FIGARO, et les totaux CO2e sont planchers a zero. Un test sur 2023-2024
+(Eurostat 2023 prolonge, compare a Eurostat 2024) donne un ecart au total pays de
+moins de 1 % hors Europe ; pour l'UE, 0,6 % avec le recalage trimestriel (2,2 %
+avec l'evolution EDGAR seule, 3,2 a 3,4 % pour une reconduction ou une tendance).
+Le builder GHG observe couvre 2010-2025. Le chargeur OCDE
 reutilise le cache de production `oecd_aea_<debut>_<fin>.csv`, y compris pour un
 controle portant sur une partie de sa periode, ou l'ancien `DSD_AEA_GHG.csv`.
 

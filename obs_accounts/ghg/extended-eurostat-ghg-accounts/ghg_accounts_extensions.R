@@ -36,6 +36,8 @@
 #'   in obs_accounts/ghg/extended-eurostat-ghg-accounts/resources/ - copied from
 #'   InseeFrLab/global-ghg-emissions (see credit above).
 #'
+#' Local adaptations: AL, MK, RS and ME apart from FIGW1, CO2e totals floored at zero.
+#'
 #' estimate_ghg_from_edgar(years, use_temp_data, verbose)
 #' Returns emissions in thousands of tonnes of CO2 equivalent (THS_TCO2E).
 
@@ -71,12 +73,12 @@ load_edgar_emissions_extension <- function(
   verbose = FALSE
 ) {
 
-  edgar_base_url <- "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/EDGAR/datasets/EDGAR_2025_GHG"
+  edgar_base_url <- "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/EDGAR/datasets/EDGAR_2026_GHG"
   edgar_file_names <- c(
-    "IEA_EDGAR_CO2_1970_2024",
-    "EDGAR_CH4_1970_2024",
-    "EDGAR_N2O_1970_2024",
-    "EDGAR_AR5g_F-gases_1990_2024"
+    "IEA_EDGAR_CO2_1970_2025",
+    "EDGAR_CH4_1970_2025",
+    "EDGAR_N2O_1970_2025",
+    "EDGAR_AR5g_F-gases_1990_2025"
   )
   edgar_dir <- file.path(download_dir, "edgar")
 
@@ -101,12 +103,28 @@ load_edgar_emissions_extension <- function(
   }
 
   # Raw EDGAR emissions by IPCC 2006 category, country, gas, and year columns.
+  # A requested year left empty in a file (e.g. F-gases, published one year
+  # later than CO2/CH4/N2O) takes the values of the latest year available.
   edgar_raw_emissions <- map_dfr(edgar_file_names, function(file_name) {
-    read_xlsx(
+    data <- read_xlsx(
       file.path(edgar_dir, paste0(file_name, ".xlsx")),
       sheet = "IPCC 2006",
       skip = 9
     )
+
+    year_columns <- grep("^Y_[0-9]{4}$", names(data), value = TRUE)
+    filled_columns <- year_columns[colSums(!is.na(data[year_columns])) > 0]
+    latest_column <- tail(sort(filled_columns), 1)
+
+    for (year_i in years) {
+      year_column <- paste0("Y_", year_i)
+      if (!year_column %in% filled_columns && year_i > substring(latest_column, 3)) {
+        if (verbose) message("EDGAR ", file_name, " : ", year_i, " missing, ", latest_column, " values used")
+        data[[year_column]] <- data[[latest_column]]
+      }
+    }
+
+    data
   })
 
   # EDGAR fossil emissions in the project's common emissions format.
@@ -653,8 +671,12 @@ load_pefa_eu_extension <- function(
 estimate_ghg_from_edgar <- function(
   years,
   use_temp_data = TRUE,
-  verbose = FALSE
+  verbose = FALSE,
+  official_aea = TRUE
 ) {
+  # official_aea = FALSE : EDGAR-based estimates for every FIGARO country (official AEA
+  # not used), e.g. to chain-link the latest Eurostat year with EDGAR growth.
+
   # ======================================================================================
   # Metadata
 
@@ -687,7 +709,7 @@ estimate_ghg_from_edgar <- function(
 
   # Countries estimated from EDGAR rather than complete official Eurostat AEA.
   estimated_country_codes <- figaro_country_metadata %>%
-    filter(eurostat_aea_available != "complete", country_code_figaro != "GB") %>%
+    filter(!official_aea | (eurostat_aea_available != "complete" & country_code_figaro != "GB")) %>%
     pull(country_code_figaro)
 
   # ======================================================================================
@@ -727,23 +749,23 @@ estimate_ghg_from_edgar <- function(
     ) %>%
     select(year, country, industry, gas, value)
 
-  # Official UK Air Emission Accounts from ONS.
+  # Official UK (ONS) and Swiss (BFS) Air Emission Accounts, unused for EDGAR-only estimates.
   # Columns: year, country, industry, gas, value.
-  gb_aea_emissions <- load_aea_gb_extension(
-      years,
-      use_temp_data = use_temp_data,
-      verbose = verbose
-    ) %>%
-    select(year, country, industry, gas, value)
+  if (official_aea) {
+    gb_aea_emissions <- load_aea_gb_extension(
+        years,
+        use_temp_data = use_temp_data,
+        verbose = verbose
+      ) %>%
+      select(year, country, industry, gas, value)
 
-  # Official Swiss Air Emission Accounts from BFS.
-  # Columns: year, country, industry, gas, value.
-  ch_aea_emissions <- load_aea_ch_extension(
-      years,
-      use_temp_data = use_temp_data,
-      verbose = verbose
-    ) %>%
-    select(year, country, industry, gas, value)
+    ch_aea_emissions <- load_aea_ch_extension(
+        years,
+        use_temp_data = use_temp_data,
+        verbose = verbose
+      ) %>%
+      select(year, country, industry, gas, value)
+  }
 
   # --------------------------------------------------
   # EDGAR emissions data
@@ -777,6 +799,21 @@ estimate_ghg_from_edgar <- function(
       verbose = verbose
     ) %>%
     select(year, country, value)
+
+  # Years not yet published by the OECD (annual data) are carried forward from the latest
+  # published year: maritime values are only used as country shares; air values are scaled
+  # by the growth of world aviation CO2 in EDGAR (CRF 1.A.3.a, international included).
+  edgar_aviation_co2 <- edgar_emissions_by_ipcc %>%
+    filter(gas == "CO2", ipcc_code_2006 == "1.A.3.a") %>%
+    group_by(year) %>%
+    summarise(value = sum(value, na.rm = TRUE), .groups = "drop")
+
+  oecd_air_transport_emissions <- carry_forward_oecd_transport(
+    oecd_air_transport_emissions, years, edgar_aviation_co2, verbose
+  )
+  oecd_maritime_transport_emissions <- carry_forward_oecd_transport(
+    oecd_maritime_transport_emissions, years, NULL, verbose
+  )
 
   # --------------------------------------------------
   # Energy use data
@@ -909,6 +946,16 @@ estimate_ghg_from_edgar <- function(
       .groups = "drop"
     ) %>%
     select(country, industry, output)
+
+  # Joint RS + ME output, for EDGAR's SCG.
+  industry_outputs_reference <- industry_outputs_reference %>%
+    bind_rows(
+      industry_outputs_reference %>%
+        filter(country %in% c("RS", "ME")) %>%
+        group_by(industry) %>%
+        summarise(output = sum(output), .groups = "drop") %>%
+        mutate(country = "RS_ME")
+    )
 
   # EU27 emission intensity by industry and gas over the reference years.
   # Columns: industry, gas, emission_intensity.
@@ -1138,6 +1185,13 @@ estimate_ghg_from_edgar <- function(
   ) %>%
     select(year, country, industry, gas, value)
 
+  # EDGAR-only estimates: no official AEA assembly.
+  if (!official_aea) {
+    final_aea_emissions_by_gas <- estimated_aea_emissions %>%
+      filter(year %in% years) %>%
+      split_rs_me_from_scg(figaro_output_reference)
+  } else {
+
   # ======================================================================================
   # Fill Incomplete Official AEAs
 
@@ -1252,7 +1306,10 @@ estimate_ghg_from_edgar <- function(
     fully_estimated_aea_emissions,
     gb_aea_emissions
   ) %>%
-    select(year, country, industry, gas, value)
+    select(year, country, industry, gas, value) %>%
+    split_rs_me_from_scg(figaro_output_reference)
+
+  }
 
   # ======================================================================================
   # CO2e Conversion
@@ -1269,7 +1326,8 @@ estimate_ghg_from_edgar <- function(
     ) %>%
     group_by(year, country, industry) %>%
     summarise(
-      value = sum(value_co2eq),
+      # Floored at zero.
+      value = pmax(sum(value_co2eq), 0),
       .groups = "drop"
     ) %>% 
     mutate(
@@ -1277,4 +1335,67 @@ estimate_ghg_from_edgar <- function(
     )
 
   final_ghg_emissions_co2e
+}
+
+# ------------------------------------------------------------------------------------------
+#' Splits the joint EDGAR "SCG" estimate (RS_ME) by RS and ME output shares per industry.
+
+split_rs_me_from_scg <- function(
+  emissions,
+  figaro_output_reference
+) {
+
+  shares <- figaro_output_reference %>%
+    filter(country %in% c("RS", "ME")) %>%
+    group_by(industry, country) %>%
+    summarise(output = sum(output), .groups = "drop_last") %>%
+    mutate(share = output / sum(output)) %>%
+    ungroup() %>%
+    filter(is.finite(share)) %>%
+    select(country, industry, share)
+
+  split_emissions <- emissions %>%
+    filter(country == "RS_ME") %>%
+    select(-country) %>%
+    inner_join(shares, by = "industry", relationship = "many-to-many") %>%
+    mutate(value = value * share) %>%
+    select(year, country, industry, gas, value)
+
+  emissions %>%
+    filter(country != "RS_ME") %>%
+    bind_rows(split_emissions)
+}
+
+# ------------------------------------------------------------------------------------------
+#' Carries OECD transport emissions forward to requested years not yet published, from the
+#'   latest published year, optionally scaled by the growth of a reference series (year, value).
+
+carry_forward_oecd_transport <- function(
+  emissions,
+  years,
+  growth_reference = NULL,
+  verbose = FALSE
+) {
+
+  available_years <- sort(unique(emissions$year))
+  missing_years <- setdiff(as.character(years), available_years)
+  missing_years <- missing_years[missing_years > min(available_years)]
+
+  carried_emissions <- map_dfr(missing_years, function(year_i) {
+    base_year <- max(available_years[available_years < year_i])
+    growth <- if (is.null(growth_reference)) {
+      1
+    } else {
+      growth_reference$value[growth_reference$year == year_i] /
+        growth_reference$value[growth_reference$year == base_year]
+    }
+    if (length(growth) != 1 || !is.finite(growth)) growth <- 1
+    if (verbose) message("OECD transport : ", year_i, " missing, ", base_year, " carried forward (x", round(growth, 3), ")")
+
+    emissions %>%
+      filter(year == base_year) %>%
+      mutate(year = year_i, value = value * growth)
+  })
+
+  bind_rows(emissions, carried_emissions)
 }
