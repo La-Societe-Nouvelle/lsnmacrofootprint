@@ -141,6 +141,12 @@ Colonnes attendues:
 | `flag` | Origine ou qualite de la valeur. |
 | `lastupdate` | Date de production. |
 
+Annees provisoires : `provisional_years` (`config/config.R`, 2025 par defaut)
+liste les annees observees publiees comme provisoires. GHG, ECO et ART sont
+observes jusqu'en 2025 ; leurs valeurs de ces annees sont signalees `p`, dans les
+comptes comme dans les empreintes `*_obs` (`update_footprints()`). Les series
+tendancielles de ces indicateurs commencent donc en 2026.
+
 Les builders disposent d'un argument `verbose` pour afficher les grandes etapes:
 chargement des metadata, chargement FIGARO, construction des comptes et donnees
 finales.
@@ -249,7 +255,9 @@ pays et branche (evolution du pays si celle de la branche est incalculable). Pou
 les pays de l'UE, les evolutions par branche sont recalees pour que le total du
 pays suive l'evolution des emissions trimestrielles Eurostat (`env_ac_aigg_q`,
 total branches et menages, cache `env_ac_aigg_q.csv`). Les pays sans serie
-Eurostat (ME) ne sont pas estimes. Les valeurs de l'extension sont signalees `e`.
+Eurostat (ME) ne sont pas estimes. Les valeurs de l'extension sont signalees `e`,
+sauf sur les annees provisoires (`provisional_years`, voir ci-dessous) ou `p`
+remplace tout autre flag.
 EDGAR : version `EDGAR_2026_GHG` ; une annee absente d'un fichier (gaz
 fluores 2025) reprend la derniere annee disponible. Les donnees OCDE de transport
 aerien et maritime non encore publiees sont reconduites depuis la derniere annee

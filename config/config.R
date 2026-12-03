@@ -13,6 +13,9 @@ default_indics <- c(
   "KNW", "MAT", "NRG", "SOC", "WAS", "WAT"
 )
 
+# Observed years published as provisional (flag "p"), in accounts and footprints.
+provisional_years <- 2025
+
 default_tgt_indics <- c(
   "GEQ", "GHG", "KNW", "MAT", "NRG", "SOC", "WAS", "WAT"
 )

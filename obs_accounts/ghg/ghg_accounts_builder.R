@@ -101,6 +101,8 @@ build_ghg_obs_accounts <- function(
   figaro_ghg_accounts <- figaro_ghg_accounts_raw %>%
     complete_series(min_value = 0) %>%
     proxy_missing_value_by_similarity(., "GHG", min_value = 0) %>%
+    # Annees provisoires : "p" remplace les flags e (extension) et r (completion)
+    mutate(flag = if_else(as.character(year) %in% as.character(provisional_years), "p", flag)) %>%
     select(year, country, industry, value, flag)
 
   # Check
