@@ -52,10 +52,52 @@ check_mat_obs_accounts_output_data <- function(
 
   # --- Disponibilite des sources effectivement utilisees ----------------------
 
-  data <- load_source("unep", load_unep_mat_source) %>% filter(!is.na(value))
-  unep <- coverage(data, scope = "country")
+  unep_data <- load_source("unep", load_unep_mat_source)
+  eurostat_data <- load_source("eurostat", load_eurostat_mat_source)
+  if (nrow(unep_data) > 0L) unep_data <- unep_data %>% filter(!is.na(value))
+  if (nrow(eurostat_data) > 0L) eurostat_data <- eurostat_data %>% filter(!is.na(value))
 
-  reports <- list(unep = unep, synthesis = unep)
+  unep <- coverage(unep_data, scope = "country")
+  eurostat <- coverage(eurostat_data, scope = "country")
+
+  # Meme regle que le builder : une source par serie (pays x categorie),
+  # Eurostat si la serie y a au moins une valeur, sinon UNEP. Categories
+  # affectees aux branches A01, A02, A03 et B.
+  category_industries <- tribble(
+    ~category,               ~industry,
+    "Biomass A01",           "A01",
+    "Biomass A02",           "A02",
+    "Biomass A03",           "A03",
+    "Fossil fuels",          "B",
+    "Metal ores",            "B",
+    "Non-metallic minerals", "B"
+  )
+
+  select_cells <- function(data) {
+    if (nrow(data) == 0L) return(tibble(year = character(), country = character(), category = character()))
+    data %>% transmute(year = as.character(year), country, category)
+  }
+
+  eurostat_cells <- select_cells(eurostat_data)
+  selected_data <- bind_rows(
+    eurostat_cells,
+    select_cells(unep_data) %>%
+      anti_join(distinct(eurostat_cells, country, category), by = c("country", "category"))
+  ) %>%
+    inner_join(category_industries, by = "category")
+
+  selected <- coverage(selected_data, units = unique(category_industries$industry))
+
+  # Agregats FIGARO : imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(selected, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(
+    list(eurostat = eurostat, unep = unep, selected_sources = selected),
+    figaro$reports,
+    list(synthesis = synthesis)
+  )
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

@@ -115,7 +115,7 @@ load_training_knw_source <- function(
     ungroup() %>%
     # format
     mutate(
-      country = geo,
+      country = recode(geo, EL = "GR", UK = "GB"), # codes Eurostat -> FIGARO
       nace_r2 = nace_r2,
       trng_cvt = as.numeric(OBS_VALUE) / 100,
     ) %>%

@@ -91,13 +91,46 @@ check_nrg_obs_accounts_output_data <- function(
   # -------------------------------------------------------------------
   # Coverage of the exact Eurostat source used by the builder, before imputation.
 
+  # Memes series ecartees que le builder (estimees par similarite).
   eurostat_data <- load_source(load_eurostat_nrg_source)
+  if (nrow(eurostat_data) > 0L) {
+    eurostat_data <- eurostat_data %>%
+      anti_join(nrg_excluded_eurostat_series(), by = c("country", "industry"))
+  }
   eurostat_check <- check_country_industry(eurostat_data)
+
+  # JRC (2015) : charge par le builder, qui s'arrete si la source est illisible.
+  jrc_data <- load_source(load_jrc_nrg_source)
+  jrc_check <- paste0(
+    "JRC FIGARO-E3 2015 : ",
+    if (nrow(jrc_data) > 0L) paste0(n_distinct(jrc_data$country), " pays") else "indisponible"
+  )
+
+  # Agregats FIGARO : intensites et imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  synthesis <- eurostat_check %>%
+    require_accounts_source_loaded(jrc_data) %>%
+    require_accounts_sources(figaro$reports$figaro_main_aggregates)
+
   section_title("Eurostat env_ac_pefasu")
   print(eurostat_check)
+  section_title("JRC")
+  cat(jrc_check, "\n")
+  section_title("FIGARO main aggregates")
+  print(figaro$reports$figaro_main_aggregates)
+  section_title("Synthese")
+  print(synthesis)
   invisible(list(
     eurostat = eurostat_check,
-    synthesis = eurostat_check,
-    source_errors = list(eurostat = attr(eurostat_data, "source_error"))
+    jrc = jrc_check,
+    figaro_main_aggregates = figaro$reports$figaro_main_aggregates,
+    synthesis = synthesis,
+    source_errors = c(
+      Filter(Negate(is.null), list(
+        eurostat = attr(eurostat_data, "source_error"),
+        jrc = attr(jrc_data, "source_error")
+      )),
+      figaro$source_errors
+    )
   ))
 }

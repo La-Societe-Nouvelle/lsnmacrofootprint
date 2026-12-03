@@ -105,24 +105,66 @@ check_was_obs_accounts_output_data <- function(
     activities <- read_delim("obs_accounts/was/table_passage_ocde.csv",
                              delim = ";", show_col_types = FALSE) %>%
       transmute(industry = figaro_industry, oecd_activity)
-    data %>% filter(waste_generation >= 0) %>%
+    # Russie ecartee par le builder (series OCDE erratiques).
+    data %>% filter(country != "RU", waste_generation >= 0) %>%
       inner_join(activities, by = "oecd_activity", relationship = "many-to-many")
   })
   eurostat_check <- check_country_industry(eurostat_data)
   oecd_check <- check_country_industry(oecd_data)
-  synthesis <- check_country_industry(bind_rows(
-    select(eurostat_data, year, country, industry), select(oecd_data, year, country, industry)
-  ))
+
+  # Meme regle que le builder : une source par serie (pays x branche),
+  # Eurostat si la serie y a au moins une valeur, sinon OCDE. Les annees
+  # manquantes ne sont pas completees par l'autre source.
+  eurostat_cells <- distinct(eurostat_data, year, country, industry)
+  eurostat_series <- distinct(eurostat_cells, country, industry)
+  selected_data <- bind_rows(
+    eurostat_cells,
+    distinct(oecd_data, year, country, industry) %>%
+      anti_join(eurostat_series, by = c("country", "industry"))
+  )
+  selected_check <- check_country_industry(selected_data)
+
+  # Extraction UNEP : estimation des dechets de B pour les pays sans donnee.
+  unep_data <- load_source(load_unep_extraction_was_source)
+  if (nrow(unep_data) > 0L) {
+    unep_data <- unep_data %>%
+      filter(!is.na(fossil_fuels) | !is.na(metal_ores) | !is.na(non_metallic_minerals)) %>%
+      mutate(industry = "B")
+  }
+  unep_check <- check_country_industry(unep_data)
+
+  # Agregats FIGARO : repartition par branche et imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  synthesis <- require_accounts_sources(
+    selected_check, unep_check, figaro$reports$figaro_main_aggregates
+  )
+
   section_title("Eurostat env_wasgen")
   print(eurostat_check)
   section_title("OECD WSECTOR")
   print(oecd_check)
+  section_title("Sources retenues (Eurostat, sinon OCDE, par serie)")
+  print(selected_check)
+  section_title("UNEP extraction (B)")
+  print(unep_check)
+  section_title("FIGARO main aggregates")
+  print(figaro$reports$figaro_main_aggregates)
   section_title("Synthese")
   print(synthesis)
   invisible(list(
     eurostat = eurostat_check,
     oecd = oecd_check,
+    selected_sources = selected_check,
+    unep_extraction = unep_check,
+    figaro_main_aggregates = figaro$reports$figaro_main_aggregates,
     synthesis = synthesis,
-    source_errors = list(eurostat = attr(eurostat_data, "source_error"), oecd = attr(oecd_data, "source_error"))
+    source_errors = c(
+      Filter(Negate(is.null), list(
+        eurostat = attr(eurostat_data, "source_error"),
+        oecd = attr(oecd_data, "source_error"),
+        unep_extraction = attr(unep_data, "source_error")
+      )),
+      figaro$source_errors
+    )
   ))
 }

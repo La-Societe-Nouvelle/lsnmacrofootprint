@@ -63,7 +63,19 @@ check_haz_obs_accounts_output_data <- function(
   if (nrow(data) > 0L) data <- data %>% filter(product %in% products)
   prodcom <- coverage(data, scope = "country")
 
-  reports <- list(prodcom = prodcom, synthesis = prodcom)
+  # FIGARO : agregats et consommations intermediaires (achats de C20).
+  figaro <- check_figaro_accounts_sources(
+    years, refresh_sources, verbose,
+    tables = c("main_aggregates", "intermediate_inputs")
+  )
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(
+    prodcom,
+    figaro$reports$figaro_main_aggregates,
+    figaro$reports$figaro_intermediate_inputs
+  )
+
+  reports <- c(list(prodcom = prodcom), figaro$reports, list(synthesis = synthesis))
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

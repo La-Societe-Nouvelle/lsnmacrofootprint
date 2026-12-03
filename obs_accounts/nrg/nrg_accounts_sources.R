@@ -5,6 +5,21 @@
 # use_temp_data reutilise le cache ; allow_download autorise un telechargement.
 
 # =============================================================================
+# 0. Series Eurostat ecartees (pays x branche), partagees builder / controle
+# =============================================================================
+
+# Donnees Eurostat ecartees, valeurs estimees par similarite.
+# - MK H51 : aberrant (R30 x120 entre 2018 et 2022, ~500 000 GJ/MEUR en 2022
+#   contre 10 000 a 15 000 ailleurs) ; en tant que donneur, MK gonflait les
+#   estimations de H51 hors Europe (CN, ID, IN, MX, BR...).
+nrg_excluded_eurostat_series <- function() {
+  tribble(
+    ~country, ~industry,
+    "MK",     "H51"
+  )
+}
+
+# =============================================================================
 # 1. Eurostat : comptes physiques de flux d'energie (env_ac_pefasu)
 # =============================================================================
 

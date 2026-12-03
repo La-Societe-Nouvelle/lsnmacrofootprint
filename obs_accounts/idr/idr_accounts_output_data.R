@@ -57,26 +57,46 @@ check_idr_obs_accounts_output_data <- function(
   })
 
   if (nrow(bts_data) > 0L) {
+    # Meme filtre que le builder : un taux horaire infini (0 heure) est ecarte.
     bts_data <- bts_data %>%
-      filter(!is.na(working_hours), !is.na(net_pay)) %>%
+      filter(!is.na(working_hours), !is.na(net_pay), is.finite(net_pay / working_hours)) %>%
       transmute(year, country, industry = branch)
   }
 
   bts <- coverage(bts_data, scope = "fr_industry", units = unique(industries$branch))
   ilostat_data <- load_source("ilostat", load_ilostat_idr_source)
+  ilostat_years <- character()
 
   if (nrow(ilostat_data) > 0L) {
+    ilostat_years <- unique(as.character(ilostat_data$year))
+
+    # Indice du builder : (D9 + D10) / (D1 + D2), fini et strictement positif.
     ilostat_data <- ilostat_data %>%
       filter(!is.na(value)) %>%
-      distinct(year, country, decile) %>%
-      count(year, country) %>%
-      filter(n == 4)
+      distinct(year, country, decile, .keep_all = TRUE) %>%
+      select(year, country, decile, value) %>%
+      pivot_wider(names_from = decile, values_from = value) %>%
+      # Un decile absent de toute la source reste NA (indice invalide).
+      bind_rows(tibble(
+        DCL_DECILE_01 = double(), DCL_DECILE_02 = double(),
+        DCL_DECILE_09 = double(), DCL_DECILE_10 = double()
+      )) %>%
+      mutate(
+        pay_gap_index = (DCL_DECILE_09 + DCL_DECILE_10) / (DCL_DECILE_01 + DCL_DECILE_02)
+      ) %>%
+      filter(is.finite(pay_gap_index), pay_gap_index > 0) %>%
+      select(year, country)
   }
 
   # Le builder normalise chaque pays par l'indice francais de l'annee :
-  # sans les quatre deciles FR, la source n'est pas exploitable.
+  # sans indice FR valide, la source n'est pas exploitable.
   ilostat <- coverage(ilostat_data, scope = "country") %>%
     mutate(status = if_else(status == "OK" & available_data_fr == 100, "OK", "NOK"))
+
+  # Une annee ILOSTAT publiee sans indice FR valide arrete le builder pour
+  # toute la plage demandee, pas seulement pour cette annee.
+  blocking_years <- intersect(ilostat_years, ilostat$year[ilostat$status != "OK"])
+
   synthesis <- bts %>%
     select(year, status_bts = status, available_data_fr) %>%
     left_join(select(ilostat, year, status_ilostat = status, available_data_row, available_data_countries), by = "year") %>%
@@ -86,7 +106,20 @@ check_idr_obs_accounts_output_data <- function(
       available_data_fr, available_data_row, available_data_countries
     )
 
-  reports <- list(bts = bts, ilostat = ilostat, synthesis = synthesis)
+  # Agregats FIGARO : repartition par branche et imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(synthesis, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(list(bts = bts, ilostat = ilostat), figaro$reports, list(synthesis = synthesis))
+
+  if (length(blocking_years) > 0L) {
+    reports$blocking <- paste0(
+      "ILOSTAT publie sans indice FR valide pour : ",
+      paste(sort(blocking_years), collapse = ", "),
+      ". Le builder s'arrete si l'une de ces annees est demandee."
+    )
+  }
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

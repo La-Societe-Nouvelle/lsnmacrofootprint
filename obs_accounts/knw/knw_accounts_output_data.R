@@ -56,6 +56,13 @@ check_knw_obs_accounts_output_data <- function(
   training_data <- load_source("trng_cvt", load_training_knw_source)
   stan_data <- load_source("stan", load_stan_knw_source)
 
+  # Zones monetaires ANBERD des pays FIGARO, avant correspondance des activites.
+  anberd_areas <- if (nrow(anberd_data) > 0L) {
+    sort(unique(anberd_data$REF_AREA[anberd_data$country %in% countries]))
+  } else {
+    character()
+  }
+
   if (nrow(anberd_data) > 0L) {
     bridge <- read_delim(
       "obs_accounts/knw/anberd_correspondence_table_activity.csv",
@@ -85,8 +92,72 @@ check_knw_obs_accounts_output_data <- function(
   anberd <- coverage(anberd_data)
   training <- coverage(training_data)
   stan <- coverage(stan_data)
+
+  # --- Parts des frais de personnel dans la R&D (Eurostat BERD) ---------------
+  # Le builder interpole entre les annees publiees et se replie sur la mediane
+  # annuelle : la source doit etre lisible, sans couverture annuelle exigee.
+
+  berd_data <- load_source("berd_labour_cost", load_berd_labour_cost_knw_source)
+  if (nrow(berd_data) > 0L) {
+    berd_data <- berd_data %>% filter(!is.na(labour_cost_share))
+  }
+  berd <- coverage(
+    if (nrow(berd_data) > 0L) filter(berd_data, nace_r2 == "TOTAL") else berd_data,
+    scope = "country"
+  )
+
+  # --- Taux de change ANBERD (monnaie nationale -> EUR) -----------------------
+  # Le builder s'arrete si un taux manque pour une zone ANBERD et une annee.
+
+  # Sans donnee ANBERD, aucun taux n'est requis (ANBERD est signale a part).
+  exchange_rates <- tibble(year = years, status = "OK", missing_areas = "")
+  if (length(anberd_areas) > 0L) {
+    areas <- anberd_areas
+    rates <- tryCatch(
+      bind_rows(
+        load_oecd_exchange_rates_source("OECD_ANBERD_CURRENCIES", areas, !refresh_sources, refresh_sources, verbose),
+        load_oecd_exchange_rates_source("OECD_DOLLAR", "EU27_2020", !refresh_sources, refresh_sources, verbose)
+      ),
+      error = function(error) {
+        source_errors[["exchange_rates"]] <<- conditionMessage(error)
+        NULL
+      }
+    )
+    if (!is.null(rates)) {
+      exchange_rates <- map_dfr(years, function(year_i) {
+        missing_areas <- areas[!vapply(areas, function(area_i) {
+          tryCatch({
+            oecd_rate_to_euro(rates, year_i, area_i, "OECD_ANBERD_CURRENCIES")
+            TRUE
+          }, error = function(error) FALSE)
+        }, logical(1))]
+        tibble(
+          year = year_i,
+          status = if (length(missing_areas) == 0L) "OK" else "NOK",
+          missing_areas = paste(missing_areas, collapse = ", ")
+        )
+      })
+    }
+  }
+
+  # --- Disponibilite conjointe, comme les jointures du builder ----------------
+  # Recherche : ANBERD x parts BERD ; formation : CVT x STAN sur les memes cles.
+
+  research <- coverage(if (nrow(berd_data) > 0L) anberd_data else anberd_data[0, ])
+  training_stan <- coverage(
+    if (nrow(training_data) > 0L && nrow(stan_data) > 0L) {
+      inner_join(
+        distinct(training_data, year = as.character(year), country, industry),
+        distinct(stan_data, year = as.character(year), country, industry),
+        by = c("year", "country", "industry")
+      )
+    } else {
+      tibble(year = character(), country = character(), industry = character())
+    }
+  )
+
   synthesis <- map_dfr(years, function(year_i) {
-    rows <- bind_rows(anberd, training, stan) %>% filter(year == year_i)
+    rows <- bind_rows(research, training_stan) %>% filter(year == year_i)
     tibble(
       year = year_i,
       status = if (all(rows$status == "OK")) "OK" else "NOK",
@@ -96,7 +167,22 @@ check_knw_obs_accounts_output_data <- function(
     )
   })
 
-  reports <- list(anberd = anberd, trng_cvt = training, stan = stan, synthesis = synthesis)
+  # Agregats FIGARO : repartition par branche et imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- synthesis %>%
+    require_accounts_source_loaded(berd_data) %>%
+    require_accounts_sources(exchange_rates, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(
+    list(
+      anberd = anberd, trng_cvt = training, stan = stan,
+      berd_labour_cost = berd, exchange_rates = exchange_rates,
+      research = research, training_stan = training_stan
+    ),
+    figaro$reports,
+    list(synthesis = synthesis)
+  )
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

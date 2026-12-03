@@ -147,6 +147,14 @@ accounts_source_coverage <- function(
   structural_zero_row = FALSE
 ) {
 
+  # Une source groupee (count() par code APE...) fausserait distinct().
+  # Une source lue mais vide pour les annees demandees peut ne pas avoir
+  # encore ses colonnes de correspondance : elle ne couvre alors rien.
+  data <- ungroup(data)
+  if (nrow(data) == 0L) {
+    data <- tibble(year = character(), country = character(), industry = character())
+  }
+
   map_dfr(as.character(years), function(
     year_i
   ) {
@@ -235,4 +243,133 @@ load_accounts_source_for_check <- function(
       data
     }
   )
+}
+
+# =============================================================================
+# 6. FIGARO : fichiers annuels lus par les builders et l'imputation
+# =============================================================================
+
+# Cellules (year, country, industry) disponibles dans une table FIGARO annuelle :
+# NVA renseignee pour les agregats, branche utilisatrice presente pour les
+# consommations intermediaires. Lecture sans mmap pour ne pas verrouiller le
+# fichier sous Windows.
+load_figaro_table_source <- function(
+  table,
+  years,
+  use_temp_data = TRUE,
+  verbose = FALSE,
+  allow_download = TRUE
+) {
+
+  columns <- switch(
+    table,
+    main_aggregates = c("country", "industry", "year", "aggregate", "value"),
+    intermediate_inputs = c("use_country", "use_industry", "resource_country", "resource_industry", "value"),
+    stop("Unknown FIGARO table: ", table)
+  )
+
+  map_dfr(as.character(years), function(
+    year_i
+  ) {
+    filename <- paste0("figaro_", table, "_", year_i, ".parquet")
+
+    data <- read_accounts_file_source(
+      file.path(figaro_data_dir, filename),
+      fetch = function(
+        destination
+      ) {
+        download_figaro_file(filename, verbose = verbose, data_dir = figaro_data_dir, destfile = destination)
+      },
+      read_file = function(
+        path
+      ) read_parquet(path, mmap = FALSE, as_data_frame = FALSE),
+      columns = columns,
+      use_temp_data = use_temp_data,
+      allow_download = allow_download
+    )
+
+    if (table == "main_aggregates") {
+      data %>%
+        filter(industry != "TOTAL", aggregate == "NVA", !is.na(value)) %>%
+        distinct(country, industry) %>%
+        collect() %>%
+        mutate(year = year_i)
+    } else {
+      data %>%
+        filter(!is.na(value)) %>%
+        distinct(use_country, use_industry) %>%
+        collect() %>%
+        transmute(year = year_i, country = use_country, industry = use_industry)
+    }
+  })
+}
+
+# Rapports de disponibilite des tables FIGARO requises, annee par annee.
+check_figaro_accounts_sources <- function(
+  years,
+  refresh_sources = FALSE,
+  verbose = FALSE,
+  tables = "main_aggregates"
+) {
+
+  industries <- read_delim(
+    "metadata/metadata_figaro_industries.csv",
+    delim = ";",
+    show_col_types = FALSE
+  ) %>% filter(code != "TOTAL") %>% pull(code)
+
+  countries <- read_delim(
+    "metadata/metadata_figaro_countries.csv",
+    delim = ";",
+    show_col_types = FALSE
+  )$code
+
+  source_errors <- list()
+  reports <- list()
+
+  for (table in tables) {
+    reports[[paste0("figaro_", table)]] <- map_dfr(as.character(years), function(
+      year_i
+    ) {
+      data <- load_accounts_source_for_check(
+        function(...) load_figaro_table_source(table, ...),
+        year_i,
+        refresh_sources,
+        verbose
+      )
+      error <- attr(data, "source_error")
+      if (!is.null(error)) source_errors[[paste0("figaro_", table, "_", year_i)]] <<- error
+      accounts_source_coverage(data, year_i, industries, countries)
+    })
+  }
+
+  list(reports = reports, source_errors = source_errors)
+}
+
+# =============================================================================
+# 7. Synthese : une annee n'est exploitable que si toutes ses sources le sont
+# =============================================================================
+
+require_accounts_sources <- function(
+  synthesis,
+  ...
+) {
+
+  for (report in list(...)) {
+    failing_years <- report$year[report$status != "OK"]
+    synthesis$status[synthesis$year %in% failing_years] <- "NOK"
+  }
+
+  synthesis
+}
+
+# Source chargee une fois pour toutes les annees (table de reference, parts
+# interpolees) : son absence rend toutes les annees inexploitables.
+require_accounts_source_loaded <- function(
+  synthesis,
+  data
+) {
+
+  if (nrow(data) == 0L) synthesis$status <- "NOK"
+  synthesis
 }

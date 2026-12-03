@@ -86,10 +86,18 @@ check_art_obs_accounts_output_data <- function(
     )
   }
 
-  reports <- list(
-    StockEtablissements = paste0("Stock courant : couverture France ", stock_check$available_data_fr[1], " %"),
-    StockEtablissementsHistorique = history_check,
-    synthesis = synthesis
+  # Agregats FIGARO : NVA francaise repartie selon les taux artisanaux.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(synthesis, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(
+    list(
+      StockEtablissements = paste0("Stock courant : couverture France ", stock_check$available_data_fr[1], " %"),
+      StockEtablissementsHistorique = history_check
+    ),
+    figaro$reports,
+    list(synthesis = synthesis)
   )
 
   # --- Rapports et erreurs de chargement --------------------------------------
