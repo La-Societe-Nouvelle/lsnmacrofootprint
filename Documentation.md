@@ -594,11 +594,12 @@ upload_footprints_data(output_dir = output_dir, verbose = TRUE)
 
 | Fonction | Source | Table cible |
 | --- | --- | --- |
-| `upload_accounts_data()` | `data_output/accounts_*.csv` | `impacts.direct_impacts` |
-| `upload_footprints_data()` | `data_output/footprints_*.csv` | `macrodata.macro_fpt` |
+| `upload_accounts_data()` | `data_output/accounts_*.csv` | `macrodata.figaro_macro_accounts` |
+| `upload_footprints_data()` | `data_output/footprints_*.csv` | `macrodata.figaro_macro_fpt` |
 
 `upload_accounts_data()` retire `unit` avant l'insertion.
-`upload_footprints_data()` retire `unit` et ajoute `currency = "CPEUR"`.
+`upload_footprints_data()` retire `unit`, ajoute `currency = "CPEUR"` et
+`indic`, le prefixe de `serie_id` en majuscules (`ghg_obs` -> `GHG`).
 Chaque fonction selectionne ensuite les colonnes destinees a sa table cible.
 Pour chaque `serie_id` present dans les donnees a exporter, les fonctions
 suppriment toutes les lignes existantes de cette serie, puis inserent les lignes
