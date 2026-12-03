@@ -83,7 +83,18 @@ build_nrg_obs_accounts <- function(
 
   if (verbose) cat("Loading EUROSTAT data...\n")
 
-  eurostat_data <- load_eurostat_nrg_source(years$year, use_temp_data, verbose)
+  # Series exclues (pays x branche) : donnees Eurostat ecartees, valeurs
+  # estimees par similarite.
+  # - MK H51 : aberrant (R30 x120 entre 2018 et 2022, ~500 000 GJ/MEUR en 2022
+  #   contre 10 000 a 15 000 ailleurs) ; en tant que donneur, MK gonflait les
+  #   estimations de H51 hors Europe (CN, ID, IN, MX, BR...).
+  excluded_eurostat_series <- tribble(
+    ~country, ~industry,
+    "MK",     "H51"
+  )
+
+  eurostat_data <- load_eurostat_nrg_source(years$year, use_temp_data, verbose) %>%
+    anti_join(excluded_eurostat_series, by = c("country", "industry"))
 
   if (verbose) cat("EROSTAT data loaded\n")
 
