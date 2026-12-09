@@ -4,7 +4,17 @@
 #' Environmental FIGARO accounts builder for raw material extraction (MAT)
 #'
 #' Main sources :
-#'   - UNEP material‑flow data
+#'   - Eurostat economy-wide material flow accounts (env_ac_mfa), European countries
+#'   - UNEP material‑flow data, other countries and FIGW1
+#'
+#' One source per series (country x material category): Eurostat when the
+#' series has at least one Eurostat value, else UNEP. Missing years are
+#' completed within the selected source (complete_series), never by the other.
+#'
+#' Biomass is split by sub-category and allocated directly : crops, crop
+#' residues, fodder and grazed biomass (and Eurostat hunting/gathering) -> A01 ;
+#' wood -> A02 ; wild fish catch and aquatic plants/animals -> A03. Fossil
+#' fuels, metal ores and non-metallic minerals -> B.
 #'
 #' Output data
 #'   Accounts are in tonnes
@@ -61,67 +71,56 @@ build_mat_obs_accounts <- function(
   if (verbose) cat("Metadata loaded\n")
 
   # -------------------------------------------------------------------
-  # FIGARO Economic data
-
-  if (verbose) cat("Loading FIGARO data...\n")
-
-  main_aggregates_data_raw <- map_dfr(
-    years$year,
-    load_local_figaro_main_aggregates
-  )
-
-  main_aggregates_data <- main_aggregates_data_raw %>%
-    filter(industry != "TOTAL") %>%
-    pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, PRD)
-
-  if (verbose) cat("FIGARO data loaded\n")
-
-  # -------------------------------------------------------------------
   # UNEP data
 
   unep_data <- load_unep_mat_source(years$year, use_temp_data, verbose)
+
+  # -------------------------------------------------------------------
+  # Eurostat data (European countries)
+
+  eurostat_data <- load_eurostat_mat_source(years$year, use_temp_data, verbose)
+
+  # -------------------------------------------------------------------
+  # One source per series (country x category), completed within the source
+
+  eurostat_series <- eurostat_data %>%
+    distinct(country, category)
+
+  selected_mat_data <- bind_rows(
+    eurostat_data %>% select(year, country, category, value),
+    unep_data %>%
+      select(year, country, category, value) %>%
+      anti_join(eurostat_series, by = c("country", "category"))
+  )
+
+  mat_data <- selected_mat_data %>%
+    distinct(country, category) %>%
+    crossing(years) %>%
+    left_join(selected_mat_data, by = c("year", "country", "category")) %>%
+    complete_series(serie_pkey = c("country", "category"), min_value = 0) %>%
+    select(year, country, category, value)
 
   # -------------------------------------------------------------------
   # Building MAT impact vector & Fill missing values by similarity
 
   if (verbose) cat("Building FIGARO accounts...\n")
 
-  # direct extraction by sector
-  sector_extraction <- unep_data %>%
+  # direct extraction by industry (material category -> FIGARO industry)
+  raw_mat_accounts <- mat_data %>%
     mutate(
-      sector = case_when(
-        category %in% c("Biomass") ~ "A",
+      industry = case_when(
+        category == "Biomass A01" ~ "A01",
+        category == "Biomass A02" ~ "A02",
+        category == "Biomass A03" ~ "A03",
         category %in% c("Fossil fuels", "Metal ores", "Non-metallic minerals") ~ "B"
       )
     ) %>%
-    group_by(year, country, sector) %>%
+    group_by(year, country, industry) %>%
     summarise(
       value = sum(value, na.rm = TRUE), .groups = "drop"
     ) %>%
     filter(value >= 0) %>%
-    select(year, country, sector, value)
-
-  # use production to split impacts between FIGARO industries
-  production_distribution_sectors <- main_aggregates_data %>%
-    merge(figaro_industries) %>%
-    group_by(year, country, sector) %>%
-    mutate(
-      share_sector = PRD / sum(PRD, na.rm = TRUE),
-    ) %>%
-    ungroup() %>%
-    select(year, country, industry, share_sector)
-
-  # -------------------------
-  # Accounts data
-
-  raw_mat_accounts <- sector_extraction %>%
-    merge(figaro_industries) %>% # by sector
-    merge(production_distribution_sectors) %>% # by year, country, industry
-    mutate(
-      value = value * share_sector,
-      flag = ""
-    ) %>%
+    mutate(flag = "") %>%
     select(year, country, industry, value, flag)
 
   figaro_mat_accounts_raw <- figaro_industries %>%

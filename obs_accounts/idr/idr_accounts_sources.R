@@ -35,16 +35,11 @@ load_ilostat_idr_source <- function(
     filter(
       classif1 %in% c("DCL_DECILE_01", "DCL_DECILE_02", "DCL_DECILE_09", "DCL_DECILE_10")
     ) %>%
-    crossing(years) %>%
+    # Annees observees uniquement : les annees manquantes d'un pays sont
+    # completees ensuite par complete_series() dans le builder.
+    mutate(year = as.character(time)) %>%
+    filter(year %in% years$year) %>%
     mutate(
-      time_num = as.integer(time),
-      ecart = abs(time_num - as.integer(year))
-    ) %>%
-    group_by(year) %>%
-    filter(ecart == min(ecart, na.rm = TRUE)) %>%
-    ungroup() %>%
-    mutate(
-      year = time,
       country = countrycode(ref_area, "iso3c", "iso2c", nomatch = NULL),
       decile = classif1,
       value = obs_value

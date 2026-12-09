@@ -65,7 +65,13 @@ check_geq_obs_accounts_output_data <- function(
   }
 
   ilostat <- coverage(data, units = unique(industries$sector))
-  reports <- list(ilostat = ilostat, synthesis = ilostat)
+
+  # Agregats FIGARO : repartition par branche et imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(ilostat, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(list(ilostat = ilostat), figaro$reports, list(synthesis = synthesis))
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

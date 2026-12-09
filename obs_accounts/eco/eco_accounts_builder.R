@@ -12,7 +12,7 @@
 #' build_eco_obs_accounts()
 
 build_eco_obs_accounts <- function(
-  years = 2010:2024,
+  years = 2010:2025,
   use_temp_data = TRUE,
   verbose = FALSE,
   write_output = TRUE
@@ -87,7 +87,7 @@ build_eco_obs_accounts <- function(
         country == "FR" & NVA > 0 ~ NVA,
         TRUE                      ~ 0
       ),
-      flag = ""
+      flag = if_else(year %in% as.character(provisional_years), "p", "") # provisoire
     ) %>%
     select(year, country, industry, value, flag)
 

@@ -5,7 +5,8 @@
 #'
 #' Main sources :
 #'   - Greenhouse gas emission footprints (in CO2 equivalent, FIGARO application) - EUROSTAT
-#'   - Extension EDGAR / AEA selon la methode FIGARO, puis Air Emissions Accounts - OECD
+#'   - Extension : series Eurostat prolongees par l'evolution EDGAR (annees non publiees, 2025)
+#'   - Air Emissions Accounts - OECD
 #'
 #' Output data
 #'   Accounts are in tonnes of CO2e
@@ -15,7 +16,7 @@
 #' build_ghg_obs_accounts()
 
 build_ghg_obs_accounts <- function(
-  years = 2010:2024,
+  years = 2010:2025,
   use_temp_data = TRUE,
   verbose = FALSE,
   write_output = TRUE
@@ -93,13 +94,15 @@ build_ghg_obs_accounts <- function(
     merge(figaro_countries) %>%
     crossing(years) %>%
     left_join(selected_data, by = c("year", "country", "industry")) %>%
-    mutate(flag = "") %>%
+    mutate(flag = if_else(coalesce(source, "") == "estimated", "e", "")) %>% # extension : estimee
     select(year, country, industry, value, flag)
 
   # Complete with similarity
   figaro_ghg_accounts <- figaro_ghg_accounts_raw %>%
     complete_series(min_value = 0) %>%
     proxy_missing_value_by_similarity(., "GHG", min_value = 0) %>%
+    # Annees provisoires : "p" remplace les flags e (extension) et r (completion)
+    mutate(flag = if_else(as.character(year) %in% as.character(provisional_years), "p", flag)) %>%
     select(year, country, industry, value, flag)
 
   # Check

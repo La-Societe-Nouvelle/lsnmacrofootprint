@@ -38,15 +38,10 @@ load_ilostat_geq_source <- function(
       str_starts(classif1, "ECO_ISIC4_"),
       sex %in% c("SEX_M","SEX_F","SEX_T")
     ) %>%
-    # keep closest years
-    crossing(years) %>%
-    mutate(
-      time_num = as.integer(time),
-      ecart = abs(time_num - as.integer(year))
-    ) %>%
-    group_by(year) %>%
-    filter(ecart == min(ecart, na.rm = TRUE)) %>%
-    ungroup() %>%
+    # Annees observees uniquement : les annees manquantes d'un pays sont
+    # completees ensuite par complete_series() dans le builder.
+    mutate(year = as.character(time)) %>%
+    filter(year %in% years$year) %>%
     mutate(
       country = countrycode(ref_area, "iso3c", "iso2c",nomatch = NULL),
       sector = sub("ECO_ISIC4_", "", classif1),

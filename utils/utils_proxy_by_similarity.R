@@ -15,7 +15,9 @@
 # @param parallelize A logical value indicating whether to parallelize computation (default: TRUE).
 # @param proxy A character string specifying the proxy key ('VAFC', 'PROD', 'EMPE').
 # Return A modified version of `raw_vector` with missing values estimated.
-# Used compute_similarity
+# @param n_workers Nombre de processus en mode parallele (par defaut, option
+#   similarity_proxy_workers, sinon nombre de coeurs - 1).
+# Used get_proxy_values_by_similarity
 
 proxy_missing_value_by_similarity = function(
   raw_vector,
@@ -25,7 +27,8 @@ proxy_missing_value_by_similarity = function(
   proxy = "VAFC",
   min_value = -Inf,
   max_value = Inf,
-  verbose = TRUE
+  verbose = TRUE,
+  n_workers = getOption("similarity_proxy_workers", max(1, detectCores() - 1))
 ) {
   # --------------------------------------------------
   # Utils
@@ -177,12 +180,71 @@ proxy_missing_value_by_similarity = function(
   figaro_main_aggregates_data <- main_aggregates_data_raw %>%
     filter(industry != "TOTAL") %>%
     pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, NVA)
+    select(country, industry, year, NVA, PRD)
+
+  # --------------------------------------------------
+  # Development level (World Bank, GDP per capita PPP) for the fallback similarity
+
+  gdp_per_capita_data <- load_worldbank_gdp_per_capita_ppp()
+
+  # --------------------------------------------------
+  # Economic structure distances for the fallback similarity
+  # Distance entre deux pays = moitie de la somme des ecarts de parts de
+  # production par branche (0 : structures identiques, 1 : disjointes),
+  # moyenne sur les annees.
+
+  production_shares <- figaro_main_aggregates_data %>%
+    mutate(PRD = pmax(coalesce(PRD, 0), 0)) %>%
+    group_by(year, country) %>%
+    mutate(production_share = if (sum(PRD) > 0) PRD / sum(PRD) else 0) %>%
+    ungroup() %>%
+    select(year, country, industry, production_share)
+
+  structure_distance_data <- production_shares %>%
+    inner_join(
+      production_shares %>%
+        rename(country_candidate = country, production_share_candidate = production_share),
+      by = c("year", "industry"),
+      relationship = "many-to-many"
+    ) %>%
+    group_by(year, country, country_candidate) %>%
+    summarise(
+      structure_distance = sum(abs(production_share - production_share_candidate)) / 2,
+      .groups = "drop"
+    ) %>%
+    group_by(country, country_candidate) %>%
+    summarise(structure_distance = mean(structure_distance), .groups = "drop")
 
   # --------------------------------------------------
   # Computations
 
   if (verbose) cat("Building missing data...\n")
+
+  # Cellules manquantes regroupees par serie (pays x branche) : le panel de pays
+  # similaires est calcule une seule fois par serie.
+  missing_keys <- split(
+    missing_values_indexes,
+    paste(raw_vector$country[missing_values_indexes], raw_vector$industry[missing_values_indexes])
+  )
+
+  compute_series <- function(key_indexes) {
+    get_proxy_values_by_similarity(
+      raw_vector = raw_vector,
+      type = type,
+      indexes = key_indexes,
+      oecd_sbs_data = oecd_sbs_data,
+      gdp_per_capita_data = gdp_per_capita_data,
+      structure_distance_data = structure_distance_data,
+      figaro_main_aggregates_data = figaro_main_aggregates_data,
+      min_value = min_value,
+      max_value = max_value
+    )
+  }
+
+  old_progressr_enable <- getOption("progressr.enable")
+  on.exit(options(progressr.enable = old_progressr_enable), add = TRUE)
+  options(progressr.enable = TRUE)
+  handlers("txtprogressbar")
 
   # -------------------------
   # Parallel mode
@@ -190,61 +252,32 @@ proxy_missing_value_by_similarity = function(
   if (parallelize)
   {
     old_plan <- plan()
-    old_progressr_enable <- getOption("progressr.enable")
-
     on.exit(plan(old_plan), add = TRUE)
-    on.exit(options(progressr.enable = old_progressr_enable), add = TRUE)
 
     suppressPackageStartupMessages(
       suppressMessages(
         registerDoFuture()
       )
     )
-    plan(multisession, workers = max(1, detectCores() - 1))
-
-    options(progressr.enable = TRUE)
-    handlers("txtprogressbar")
+    plan(multisession, workers = n_workers)
 
     results <- with_progress({
       # Progress bar
-      p <- progressor(along = missing_values_indexes)
+      p <- progressor(along = missing_keys)
       # Computations
       foreach(
-        i = missing_values_indexes,
+        key_indexes = missing_keys,
         .combine = rbind,
         .options.future = list(
           packages = c("dplyr", "progressr"),
           conditions = structure("condition", exclude = "message")
         )
       ) %dofuture% {
-        # Compute proxy data
-        proxy_data <- get_proxy_value_by_similarity(
-          raw_vector = raw_vector,
-          type = type,
-          index = i,
-          oecd_sbs_data = oecd_sbs_data,
-          figaro_main_aggregates_data = figaro_main_aggregates_data,
-          min_value = min_value,
-          max_value = max_value
-        )
-        # check if error
-        if (is.na(proxy_data$value)) {
-          stop(paste0("ERROR PROXY ",i," - ",raw_vector$country[i], " ",raw_vector$industry[i]))
-        }
-        # progress
-        p(sprintf("%s %s", raw_vector$country[i], raw_vector$industry[i]))
-        # return index and results
-        data.frame(
-          index = i,
-          value = proxy_data$value,
-          flag = "e"
-        )
+        proxy_data <- compute_series(key_indexes)
+        p(sprintf("%s %s", raw_vector$country[key_indexes[1]], raw_vector$industry[key_indexes[1]]))
+        proxy_data
       }
     }, enable = TRUE)
-
-    # assign results to complete dataframe
-    raw_vector$value[results$index] <- results$value
-    raw_vector$flag[results$index]  <- results$flag
   }
 
   # -------------------------
@@ -252,295 +285,207 @@ proxy_missing_value_by_similarity = function(
 
   else
   {
-    old_progressr_enable <- getOption("progressr.enable")
-
-    on.exit(options(progressr.enable = old_progressr_enable), add = TRUE)
-
-    options(progressr.enable = TRUE)
-    handlers("txtprogressbar")
-
     results <- with_progress({
-      p <- progressor(along = missing_values_indexes)
+      p <- progressor(along = missing_keys)
 
       foreach(
-        i = missing_values_indexes,
+        key_indexes = missing_keys,
         .combine = rbind
       ) %do% {
-        # Compute proxy data
-        proxy_data <- get_proxy_value_by_similarity(
-          raw_vector = raw_vector,
-          type = type,
-          index = i,
-          oecd_sbs_data = oecd_sbs_data,
-          figaro_main_aggregates_data = figaro_main_aggregates_data,
-          min_value = min_value,
-          max_value = max_value
-        )
-        # check if error
-        if (is.na(proxy_data$value)) {
-          stop(paste0("ERROR PROXY ",i," - ",raw_vector$country[i], " ",raw_vector$industry[i]))
-        }
-        # progress
-        p(sprintf("%s %s", raw_vector$country[i], raw_vector$industry[i]))
-        # return index and results
-        data.frame(
-          index = i,
-          value = proxy_data$value,
-          flag = "e"
-        )
+        proxy_data <- compute_series(key_indexes)
+        p(sprintf("%s %s", raw_vector$country[key_indexes[1]], raw_vector$industry[key_indexes[1]]))
+        proxy_data
       }
     }, enable = TRUE)
-
-    # assign results to complete dataframe
-    raw_vector$value[results$index] <- results$value
-    raw_vector$flag[results$index]  <- results$flag
   }
+
+  # check if error
+  failed <- results$index[is.na(results$value)]
+  if (length(failed) > 0) {
+    i <- failed[1]
+    stop(paste0("ERROR PROXY ", i, " - ", raw_vector$country[i], " ", raw_vector$industry[i]))
+  }
+
+  # assign results to complete dataframe
+  raw_vector$value[results$index] <- results$value
+  raw_vector$flag[results$index]  <- "e"
 
   # --------------------------------------------------
 
   # format data
   vector <- raw_vector
 
-  # print(vector %>% as_tibble())
-  # print(vector %>% filter(is.na(value)) %>% as_tibble())
-
   return(vector)
 }
 
 
-# compute_similarity() --------------------------------------------------------
-# Computes a similarity-based estimate for missing values using sectoral and national shares (ISO2).
-# @param SBS_SHARES A data frame containing sectoral shares data.
-# @param raw_vector A data frame with country, industry, and value columns.
-# @param agg A data frame containing aggregate data.
-# @param type A character string indicating the estimation type ('intensity' or 'other').
-# @param num_proxy An integer specifying the number of proxy countries to consider (default: 5).
-# @param similarity_countries description
-# Return A data frame with estimated values, including country, industry, estimated value, and additional info.
+# get_proxy_values_by_similarity() --------------------------------------------
+# Estime les cellules manquantes (indexes) d'une serie pays x branche.
+#   - Panel de pays similaires calcule une fois pour la serie : similarite SBS,
+#     sinon methode de repli FIGARO (trois criteres).
+#   - Pays donneurs : series completes sur la periode (complete_series() est
+#     appele avant, toute serie avec au moins une valeur est donc complete).
+#   - Valeur de chaque annee : moyenne ponderee des valeurs (ou intensites) des
+#     pays du panel la meme annee.
+#   - Intensites rapportees a la production (PRD), taux et indices tels quels.
+# Retourne un data.frame index, value.
 
-# raw_vector must have id as {figaro_country}_{figaro_industry}
-# # All in ISO2
-
-get_proxy_value_by_similarity = function(
+get_proxy_values_by_similarity = function(
   raw_vector,
   type, # extension type (intensity/index/rate)
-  index,
+  indexes,
   oecd_sbs_data,
   figaro_main_aggregates_data,
+  gdp_per_capita_data = NULL,
+  structure_distance_data = NULL,
   num_proxy = 5,
   min_value = -Inf,
-  max_value = Inf,
-  verbose = TRUE
+  max_value = Inf
 ) {
   # --------------------------------------------------
 
-  year_i <- raw_vector$year[index]
-  country_i <- raw_vector$country[index]
-  industry_i <- raw_vector$industry[index]
+  country_i <- raw_vector$country[indexes[1]]
+  industry_i <- raw_vector$industry[indexes[1]]
 
-  # print(year_i)
-  # print(country_i)
-  # print(industry_i)
+  # Denominateur : production pour les intensites (plus stable que la VA, jamais
+  # negative, plus proche des volumes physiques), VA pour les taux et indices.
+  base_aggregate <- if (type == "intensity") "PRD" else "NVA"
 
   # --------------------------------------------------
-  # Impacts data for industry
+  # Impacts data for industry (other countries)
 
-  countries_with_data_over_period <- raw_vector %>%
-    filter(
-      !is.na(value),
-      industry == industry_i,
-      country != country_i
-    ) %>%
-    pull(country) %>%
-    unique()
-
+  # Donneurs : pays dont la serie de la branche est complete sur la periode
   period_sectoral_vector <- raw_vector %>%
     filter(
-      !is.na(value),
       industry == industry_i,
       country != country_i
     ) %>%
+    group_by(country) %>%
+    filter(all(!is.na(value))) %>%
+    ungroup() %>%
     select(year,country,industry,value)
 
-  sectoral_vector <- raw_vector %>%
-    filter(
-      !is.na(value),
-      year == year_i,
-      industry == industry_i,
-      country != country_i
-    ) %>%
-    select(year,country,industry,value)
+  countries_with_data_over_period <- unique(period_sectoral_vector$country)
 
-  # print(raw_vector %>%
-  #   filter(
-  #     year == year_i,
-  #     industry == industry_i,
-  #     country != country_i
-  #   ) %>%
-  #   select(year,country,industry,value) %>%
-  #   as_tibble())
-  # print(sectoral_vector %>% as_tibble())
-
-  # -------------------------------------------------------------------
-  # Method to apply
-
-  industry_va <- figaro_main_aggregates_data %>%
-      filter(year == year_i, country == country_i, industry == industry_i) %>%
-      pull(NVA)
-
-  sbs_subset <- oecd_sbs_data %>%
-    filter(industry == industry_i, country == country_i)
-
-  sbs_subset_candidates <- oecd_sbs_data %>%
-    filter(industry == industry_i, country %in% countries_with_data_over_period)
-
-  use_sbs_data <-
-    nrow(sbs_subset) > 0 &&
-    !all(is.na(sbs_subset$share)) &&
-    nrow(sbs_subset_candidates) > 0 &&
-    !all(is.na(sbs_subset_candidates$share))
-
-  # --------------------------------------------------
-  # No value added
-
-  # print(industry_va == 0)
-
-  if (industry_va == 0)
-  {
-    proxy_data <- figaro_main_aggregates_data %>%
-      filter(year == year_i, country == country_i, industry == industry_i) %>%
-      mutate(
-        value = 0,
-        flag = "z"
-      ) %>%
-      select(year, country, industry, value, flag)
-
-    return(proxy_data)
-  }
-
-  # --------------------------------------------------
-  # Proxy using SBS data
-
-  else if (use_sbs_data)
-  {
-    similar_countries <- get_similar_countries_sbs(
-      country_i = country_i,
-      industry_i = industry_i,
-      candidate_countries = countries_with_data_over_period,
-      oecd_sbs_data = oecd_sbs_data
-    )
-
-    # print(similar_countries %>% as_tibble())
-  }
-
-  # --------------------------------------------------
-  # Proxy using FIGARO data
-  # (share of industry VA in GDP)
-
-  else
-  {
-    similar_countries <- get_similar_countries_figaro(
-      country_i = country_i,
-      industry_i = industry_i,
-      candidate_countries = countries_with_data_over_period,
-      figaro_main_aggregates_data = figaro_main_aggregates_data
-    )
-
-    # print(similar_countries %>% as_tibble())
-  }
-
-  # --------------------------------------------------
-  # Build proxy data
-
-  # print(type)
-  # print(similar_countries)
-
-  similar_countries <- similar_countries %>%
-    filter(country %in% period_sectoral_vector$country) %>%
-    head(num_proxy)
-
-  if (nrow(similar_countries) == 0) {
-    similar_countries <- get_similar_countries_figaro(
-      country_i = country_i,
-      industry_i = industry_i,
-      candidate_countries = countries_with_data_over_period,
-      figaro_main_aggregates_data = figaro_main_aggregates_data
-    ) %>%
-      filter(country %in% period_sectoral_vector$country) %>%
-      head(num_proxy)
-  }
-
-  if (nrow(similar_countries) == 0 && nrow(sectoral_vector) > 0) {
-    similar_countries <- data.frame(
-      country = sectoral_vector$country,
-      similarity_score = 1
-    )
-  }
-
-  if (nrow(similar_countries) == 0 && nrow(period_sectoral_vector) > 0) {
-    similar_countries <- data.frame(
-      country = unique(period_sectoral_vector$country),
-      similarity_score = 1
-    ) %>%
-      head(num_proxy)
-  }
-
-  if (type == "intensity")
-  {
-    proxy_source <- period_sectoral_vector %>%
-      merge(similar_countries)
-
-    proxy_value <- proxy_source %>%
+  # Valeurs des donneurs (intensites par unite de production si type intensity)
+  donor_values <- period_sectoral_vector
+  if (type == "intensity") {
+    donor_values <- donor_values %>%
       merge(figaro_main_aggregates_data) %>% # by year, country, industry
-      mutate(
-        ratio = value / NVA
-      ) %>%
-      filter(is.finite(ratio), is.finite(similarity_score)) %>%
+      mutate(value = value / PRD) # intensite par unite de production
+  }
+  donor_values <- donor_values %>%
+    filter(is.finite(value)) %>%
+    select(year, country, value)
+
+  # Base of the series, by year
+  series_base <- figaro_main_aggregates_data %>%
+    filter(country == country_i, industry == industry_i)
+  series_base <- setNames(series_base[[base_aggregate]], series_base$year)
+
+  # --------------------------------------------------
+  # Weighted mean of donors' values
+
+  weighted_mean <- function(values, similar_countries) {
+    proxy_value <- values %>%
+      merge(similar_countries) %>%
+      filter(is.finite(similarity_score)) %>%
       summarise(
-        value = sum(ratio * similarity_score) / sum(similarity_score),
+        value = sum(value * similarity_score) / sum(similarity_score),
         .groups = "drop"
       ) %>%
       pull(value)
 
-    if (length(proxy_value) == 0 || !is.finite(proxy_value)) {
-      proxy_value <- if (is.finite(min_value)) min_value else 0
-    }
-
-    proxy_data <- figaro_main_aggregates_data %>%
-      filter(year == year_i, country == country_i, industry == industry_i) %>%
-      mutate(
-        value = pmin(pmax(proxy_value * NVA, min_value), max_value),
-        flag = "e"
-      ) %>%
-      select(year, country, industry, value, flag)
-  }
-  else
-  {
-    proxy_source <- period_sectoral_vector %>%
-      merge(similar_countries)
-
-    proxy_value <- proxy_source %>%
-      filter(is.finite(value), is.finite(similarity_score)) %>%
-      summarise(
-        value = sum(value * similarity_score) / sum(similarity_score),
-        .groups= 'drop'
-      ) %>%
-      pull(value)
-
-    if (length(proxy_value) == 0 || !is.finite(proxy_value)) {
-      proxy_value <- if (is.finite(min_value)) min_value else 0
-    }
-
-    proxy_data <- figaro_main_aggregates_data %>%
-      filter(year == year_i, country == country_i, industry == industry_i) %>%
-      mutate(
-        value = pmin(pmax(proxy_value, min_value), max_value),
-        flag = "e"
-      ) %>%
-      select(year, country, industry, value, flag)
+    if (length(proxy_value) == 0 || !is.finite(proxy_value)) NA_real_ else proxy_value
   }
 
-  return(proxy_data)
+  # --------------------------------------------------
+  # Panel of similar countries (once for the series)
+
+  get_panel <- function() {
+    sbs_subset <- oecd_sbs_data %>%
+      filter(industry == industry_i, country == country_i)
+
+    sbs_subset_candidates <- oecd_sbs_data %>%
+      filter(industry == industry_i, country %in% countries_with_data_over_period)
+
+    use_sbs_data <-
+      nrow(sbs_subset) > 0 &&
+      !all(is.na(sbs_subset$share)) &&
+      nrow(sbs_subset_candidates) > 0 &&
+      !all(is.na(sbs_subset_candidates$share))
+
+    get_figaro_panel <- function() {
+      get_similar_countries_figaro(
+        country_i = country_i,
+        industry_i = industry_i,
+        candidate_countries = countries_with_data_over_period,
+        figaro_main_aggregates_data = figaro_main_aggregates_data,
+        gdp_per_capita_data = gdp_per_capita_data,
+        structure_distance_data = structure_distance_data
+      ) %>%
+        filter(country %in% countries_with_data_over_period) %>%
+        head(num_proxy)
+    }
+
+    # SBS similarity, else FIGARO fallback (three criteria)
+    panel <- if (use_sbs_data) {
+      get_similar_countries_sbs(
+        country_i = country_i,
+        industry_i = industry_i,
+        candidate_countries = countries_with_data_over_period,
+        oecd_sbs_data = oecd_sbs_data
+      ) %>%
+        filter(country %in% countries_with_data_over_period) %>%
+        head(num_proxy)
+    } else {
+      get_figaro_panel()
+    }
+
+    if (nrow(panel) == 0 && use_sbs_data) panel <- get_figaro_panel()
+
+    panel
+  }
+
+  similar_countries <- NULL
+
+  # --------------------------------------------------
+  # Values by missing cell (year)
+
+  values <- vapply(indexes, function(index) {
+    year_i <- raw_vector$year[index]
+    base_value <- unname(series_base[as.character(year_i)])
+
+    if (length(base_value) != 1 || is.na(base_value)) return(NA_real_)
+
+    # No production (intensities) or no value added (rates, indexes)
+    if (base_value == 0) return(0)
+
+    if (is.null(similar_countries)) similar_countries <<- get_panel()
+
+    # Sans panel de similarite : tous les donneurs, a poids egaux
+    panel <- if (nrow(similar_countries) > 0) {
+      similar_countries
+    } else {
+      data.frame(country = countries_with_data_over_period, similarity_score = rep(1, length(countries_with_data_over_period)))
+    }
+
+    proxy_value <- weighted_mean(donor_values %>% filter(year == year_i), panel)
+
+    # Intensites : un donneur sans production une annee n'a pas d'intensite
+    # cette annee-la. Si aucun donneur n'en a, moyenne sur la periode.
+    if (is.na(proxy_value)) proxy_value <- weighted_mean(donor_values, panel)
+
+    if (is.na(proxy_value)) proxy_value <- if (is.finite(min_value)) min_value else 0
+
+    value <- if (type == "intensity") proxy_value * base_value else proxy_value
+    pmin(pmax(value, min_value), max_value)
+  }, numeric(1))
+
+  data.frame(
+    index = indexes,
+    value = values
+  )
 }
 
 get_similar_countries_sbs <- function(
@@ -580,18 +525,37 @@ get_similar_countries_sbs <- function(
         any(nace_level == "nace_niv2") ~ "nace_niv2"
       ),
       distance = distance[nace_level == level_rank][1],
-      similarity_score = 1 / (1e-6 + distance),
       .groups = "drop"
+    ) %>%
+    # Score adouci : la mediane des 5 plus petites distances est ajoutee au
+    # denominateur, pour ne pas donner presque tout le poids au pays le plus proche.
+    mutate(
+      softening = median(head(sort(distance), 5)),
+      softening = if_else(is.finite(softening) & softening > 0, softening, 1e-6),
+      similarity_score = 1 / (distance + softening)
     ) %>%
     arrange(desc(similarity_score)) %>%
     select(country, similarity_score)
 }
 
+# Methode de repli : pays donneurs les plus proches selon trois criteres
+#   - share       : part de la branche dans le PIB (FIGARO) ;
+#   - structure   : structure globale de l'economie, distance entre les parts de
+#                   production de l'ensemble des branches (0 a 1) ;
+#   - development : niveau de developpement (log du PIB par habitant en PPA,
+#                   Banque mondiale).
+# Chaque distance est rapportee a sa mediane parmi les pays candidats, puis les
+# distances sont ponderees (weights). Un critere indisponible est ignore et les
+# poids restants sont renormalises (ex. part dans le PIB non calculable lorsque
+# la VA nette de la branche du pays est negative ou nulle sur toute la periode).
 get_similar_countries_figaro <- function(
   country_i,
   industry_i,
   candidate_countries,
-  figaro_main_aggregates_data
+  figaro_main_aggregates_data,
+  gdp_per_capita_data = NULL,
+  structure_distance_data = NULL,
+  weights = c(share = 1/3, structure = 1/3, development = 1/3)
 ) {
   figaro_gdp_shares <- figaro_main_aggregates_data %>%
     group_by(year, country) %>%
@@ -602,31 +566,122 @@ get_similar_countries_figaro <- function(
     ungroup() %>%
     filter(
       industry == industry_i,
-      country %in% c(country_i, candidate_countries),
-      gdp_share > 0
+      country %in% c(country_i, candidate_countries)
     ) %>%
+    # Part non positive : critere indisponible pour l'annee
+    mutate(gdp_share = if_else(gdp_share > 0, gdp_share, NA_real_)) %>%
     select(year, country, gdp_share)
+
+  # Niveau de developpement par pays et annee (derniere valeur connue reconduite)
+  if (!is.null(gdp_per_capita_data)) {
+    figaro_gdp_shares <- figaro_gdp_shares %>%
+      left_join(gdp_per_capita_data, by = c("year", "country")) %>%
+      group_by(country) %>%
+      arrange(year, .by_group = TRUE) %>%
+      fill(log_gdp_per_capita, .direction = "downup") %>%
+      ungroup()
+  } else {
+    figaro_gdp_shares <- figaro_gdp_shares %>%
+      mutate(log_gdp_per_capita = NA_real_)
+  }
 
   ref_industry_gdp_share <- figaro_gdp_shares %>%
     filter(country == country_i) %>%
-    select(year, target_gdp_share = gdp_share)
+    select(year, target_gdp_share = gdp_share, target_log_gdp_per_capita = log_gdp_per_capita)
 
-  figaro_gdp_shares %>%
+  distances <- figaro_gdp_shares %>%
     filter(country %in% candidate_countries) %>%
     merge(ref_industry_gdp_share, by = "year") %>%
     mutate(
-      distance = abs(gdp_share - target_gdp_share)
+      share_distance = abs(gdp_share - target_gdp_share),
+      development_distance = abs(log_gdp_per_capita - target_log_gdp_per_capita)
     ) %>%
     group_by(country) %>%
     summarise(
-      distance = mean(distance, na.rm = TRUE),
-      n_years = n(),
+      share_distance = mean(share_distance, na.rm = TRUE),
+      development_distance = mean(development_distance, na.rm = TRUE),
       .groups = "drop"
-    ) %>%
-    filter(is.finite(distance), n_years > 0) %>%
+    )
+
+  # Structure globale de l'economie (distances precalculees entre pays)
+  if (!is.null(structure_distance_data)) {
+    distances <- distances %>%
+      left_join(
+        structure_distance_data %>%
+          filter(country == country_i) %>%
+          select(country = country_candidate, structure_distance),
+        by = "country"
+      )
+  } else {
+    distances <- distances %>% mutate(structure_distance = NA_real_)
+  }
+
+  # Normalisation par la mediane des candidats
+  normalize <- function(x) {
+    scale <- median(x, na.rm = TRUE)
+    x / if (isTRUE(scale > 0)) scale else 1
+  }
+
+  distances %>%
+    # Au moins un critere disponible
+    filter(is.finite(share_distance) | is.finite(structure_distance) | is.finite(development_distance)) %>%
     mutate(
-      similarity_score = 1 / (1e-6 + distance)
+      share_distance = normalize(share_distance),
+      structure_distance = normalize(structure_distance),
+      development_distance = normalize(development_distance),
+      # Moyenne ponderee des criteres disponibles
+      weighted_sum = weights[["share"]] * coalesce(share_distance, 0) +
+        weights[["structure"]] * coalesce(structure_distance, 0) +
+        weights[["development"]] * coalesce(development_distance, 0),
+      weight_total = weights[["share"]] * is.finite(share_distance) +
+        weights[["structure"]] * is.finite(structure_distance) +
+        weights[["development"]] * is.finite(development_distance),
+      distance = weighted_sum / weight_total,
+      # Score adouci (voir get_similar_countries_sbs)
+      softening = median(head(sort(distance), 5)),
+      softening = if_else(is.finite(softening) & softening > 0, softening, 1e-6),
+      similarity_score = 1 / (distance + softening)
     ) %>%
     arrange(desc(similarity_score)) %>%
     select(country, similarity_score)
+}
+
+# PIB par habitant en PPA (dollars internationaux constants), Banque mondiale,
+# indicateur NY.GDP.PCAP.PP.KD. Le reste du monde FIGARO (FIGW1) prend la valeur
+# de l'agregat "pays a revenu faible et intermediaire" (LMY).
+# Retourne year, country (ISO2 FIGARO), log_gdp_per_capita.
+load_worldbank_gdp_per_capita_ppp <- function(
+  use_temp_data = TRUE,
+  allow_download = TRUE
+) {
+  raw_dir <- if (exists("download_dir", inherits = TRUE)) download_dir else "data_raw"
+
+  raw_data <- read_accounts_source_cache(
+    file.path(raw_dir, "WB_NY.GDP.PCAP.PP.KD.csv"),
+    function() {
+      json <- jsonlite::fromJSON(paste0(
+        "https://api.worldbank.org/v2/country/all/indicator/NY.GDP.PCAP.PP.KD",
+        "?format=json&per_page=20000&date=2000:2030"
+      ))
+      data <- json[[2]]
+      data.frame(
+        country = data$country$id,
+        iso3 = data$countryiso3code,
+        year = data$date,
+        value = data$value
+      )
+    },
+    c("country", "iso3", "year", "value"),
+    use_temp_data,
+    allow_download
+  )
+
+  raw_data %>%
+    filter(!is.na(value), value > 0) %>%
+    mutate(
+      country = if_else(iso3 == "LMY", "FIGW1", country),
+      year = as.character(year),
+      log_gdp_per_capita = log(value)
+    ) %>%
+    select(year, country, log_gdp_per_capita)
 }

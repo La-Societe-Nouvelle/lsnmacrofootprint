@@ -17,7 +17,7 @@
 #' build_art_obs_accounts()
 
 build_art_obs_accounts <- function(
-  years = 2010:2024,
+  years = 2010:2025,
   use_temp_data = TRUE,
   verbose = FALSE,
   write_output = TRUE
@@ -167,7 +167,7 @@ build_art_obs_accounts <- function(
         country == "FR" & NVA > 0 ~ round(NVA * crafts_rate_fr, digits = 3),
         TRUE                      ~ 0
       ),
-      flag = ""
+      flag = if_else(year %in% as.character(provisional_years), "p", "") # provisoire
     ) %>%
     select(year, country, industry, value, flag)
 
@@ -175,10 +175,10 @@ build_art_obs_accounts <- function(
   size <- nrow(years)*nrow(figaro_industries)*nrow(figaro_countries)
   if (nrow(figaro_art_accounts) != size) {
     error_data <<- figaro_art_accounts
-    stop("ERROR - Wrong size for obs accounts (MAT)")
+    stop("ERROR - Wrong size for obs accounts (ART)")
   } else if (any(is.na(figaro_art_accounts$value))) {
     error_data <<- figaro_art_accounts
-    stop("ERROR - NA values in obs accounts (MAT)")
+    stop("ERROR - NA values in obs accounts (ART)")
   }
 
   if (verbose) message("Accounts ready !")

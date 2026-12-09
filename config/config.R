@@ -13,6 +13,9 @@ default_indics <- c(
   "KNW", "MAT", "NRG", "SOC", "WAS", "WAT"
 )
 
+# Observed years published as provisional (flag "p"), in accounts and footprints.
+provisional_years <- 2025
+
 default_tgt_indics <- c(
   "GEQ", "GHG", "KNW", "MAT", "NRG", "SOC", "WAS", "WAT"
 )
@@ -24,4 +27,7 @@ install_missing_packages <- FALSE
 write_output <- TRUE
 # Clean projected trend values with FBI imputation.
 do_clean_outliers <- TRUE
+# Seed of the Monte Carlo trend simulations (reproducible trends).
+# Applied at the start of each indicator; NULL keeps the current random state.
+random_seed <- 2026L
 verbose <- TRUE

@@ -98,22 +98,34 @@ check_ghg_obs_accounts_output_data <- function(
   eurostat_check <- check_country_industry(eurostat_data)
   estimated_check <- check_country_industry(estimated_data)
   oecd_check <- check_country_industry(oecd_data)
-  synthesis <- check_country_industry(selected_data)
+  # Agregats FIGARO : imputation par similarite.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  synthesis <- check_country_industry(selected_data) %>%
+    require_accounts_sources(figaro$reports$figaro_main_aggregates)
   section_title("Eurostat env_ac_ghgfp")
   print(eurostat_check)
   section_title("Extension GHG (EDGAR / AEA)")
   print(estimated_check)
   section_title("OECD Air Emissions Accounts")
   print(oecd_check)
+  section_title("FIGARO main aggregates")
+  print(figaro$reports$figaro_main_aggregates)
   section_title("Synthese")
   print(synthesis)
   invisible(list(
     eurostat = eurostat_check,
     estimated = estimated_check,
     oecd = oecd_check,
+    figaro_main_aggregates = figaro$reports$figaro_main_aggregates,
     synthesis = synthesis,
     selected_sources = selected_data,
-    source_errors = list(eurostat = attr(eurostat_data, "source_error"),
-                         estimated = attr(estimated_data, "source_error"), oecd = attr(oecd_data, "source_error"))
+    source_errors = c(
+      Filter(Negate(is.null), list(
+        eurostat = attr(eurostat_data, "source_error"),
+        estimated = attr(estimated_data, "source_error"),
+        oecd = attr(oecd_data, "source_error")
+      )),
+      figaro$source_errors
+    )
   ))
 }

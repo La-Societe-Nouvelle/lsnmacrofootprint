@@ -52,22 +52,108 @@ check_wat_obs_accounts_output_data <- function(
 
   # --- Disponibilite des sources effectivement utilisees ----------------------
 
-  data <- load_source("oecd", load_oecd_wat_source)
+  bridge <- read_delim(
+    "obs_accounts/wat/table_passage_ocde.csv",
+    delim = ";",
+    show_col_types = FALSE
+  ) %>% transmute(industry = figaro_industry, oecd_industry)
 
-  if (nrow(data) > 0L) {
-    bridge <- read_delim(
-      "obs_accounts/wat/table_passage_ocde.csv",
-      delim = ";",
-      show_col_types = FALSE
-    ) %>% transmute(industry = figaro_industry, oecd_industry)
+  no_cells <- tibble(year = character(), country = character(), industry = character())
 
-    data <- data %>%
-      filter(!is.na(water_withdrawal)) %>%
-      inner_join(bridge, by = "oecd_industry", relationship = "many-to-many")
+  # OCDE : prelevements propres par section, et section E (reseau).
+  oecd_data <- load_source("oecd", load_oecd_wat_source)
+  if (nrow(oecd_data) > 0L) {
+    oecd_data <- oecd_data %>%
+      filter(year %in% years, !is.na(water_withdrawal)) %>%
+      mutate(year = as.character(year))
   }
+  oecd_own <- if (nrow(oecd_data) > 0L) {
+    oecd_data %>%
+      filter(oecd_industry != "E") %>%
+      inner_join(bridge, by = "oecd_industry", relationship = "many-to-many") %>%
+      distinct(year, country, industry)
+  } else no_cells
+  oecd <- coverage(oecd_own)
 
-  oecd <- coverage(data)
-  reports <- list(oecd = oecd, synthesis = oecd)
+  # AQUASTAT : pays absents de l'OCDE sur toute la periode controlee.
+  aquastat_data <- load_source("aquastat", load_aquastat_wat_source)
+  if (nrow(aquastat_data) > 0L) {
+    aquastat_data <- aquastat_data %>%
+      mutate(year = as.character(year)) %>%
+      anti_join(distinct(oecd_data, country), by = "country")
+  }
+  aquastat <- coverage(aquastat_data, scope = "country")
+
+  # Ember : production thermique, pour D35 des pays AQUASTAT.
+  thermal_data <- load_source("ember", load_ember_thermal_wat_source)
+  if (nrow(thermal_data) > 0L) {
+    thermal_data <- thermal_data %>%
+      filter(!is.na(thermal_twh)) %>%
+      mutate(year = as.character(year))
+  }
+  ember <- coverage(thermal_data, scope = "country")
+
+  # Prelevements propres AQUASTAT : agriculture -> A, industrie -> B, C, F,
+  # D35 par la production thermique, services (GTU) a zero.
+  aquastat_own <- if (nrow(aquastat_data) > 0L) {
+    bind_rows(
+      aquastat_data %>% filter(!is.na(agriculture)) %>% distinct(year, country) %>%
+        crossing(bridge %>% filter(oecd_industry == "A") %>% select(industry)),
+      aquastat_data %>% filter(!is.na(.data$industry)) %>% distinct(year, country) %>%
+        crossing(bridge %>% filter(oecd_industry %in% c("B", "C", "F")) %>% select(industry)),
+      aquastat_data %>% distinct(year, country) %>%
+        inner_join(distinct(thermal_data, year, country), by = c("year", "country")) %>%
+        mutate(industry = "D35"),
+      aquastat_data %>% distinct(year, country) %>%
+        crossing(bridge %>% filter(oecd_industry == "GTU") %>% select(industry))
+    )
+  } else no_cells
+
+  # Reseau de distribution : section E OCDE ou usages municipaux AQUASTAT.
+  # Sans reseau, le builder laisse toutes les branches du pays-annee a NA.
+  network_data <- bind_rows(
+    tibble(year = character(), country = character()),
+    if (nrow(oecd_data) > 0L) oecd_data %>% filter(oecd_industry == "E") %>% distinct(year, country),
+    if (nrow(aquastat_data) > 0L) aquastat_data %>% filter(!is.na(municipal)) %>% distinct(year, country)
+  )
+  network <- coverage(network_data, scope = "country")
+
+  # Cellule exploitable : reseau present, et prelevements propres disponibles
+  # ou nuls par construction (branche hors table ou rattachee a E).
+  zero_own_industries <- industries %>%
+    transmute(industry = code) %>%
+    left_join(bridge, by = "industry") %>%
+    filter(is.na(oecd_industry) | oecd_industry == "E") %>%
+    select(industry)
+
+  cells <- if (nrow(network_data) > 0L) {
+    bind_rows(
+      bind_rows(oecd_own, aquastat_own) %>% distinct(year, country, industry),
+      distinct(network_data, year, country) %>% crossing(zero_own_industries)
+    ) %>%
+      semi_join(distinct(network_data, year, country), by = c("year", "country")) %>%
+      distinct(year, country, industry)
+  } else no_cells
+  selected <- coverage(cells)
+
+  # FIGARO : agregats (repartition, imputation) et consommations
+  # intermediaires (achats de E36 pour le reseau).
+  figaro <- check_figaro_accounts_sources(
+    years, refresh_sources, verbose,
+    tables = c("main_aggregates", "intermediate_inputs")
+  )
+  source_errors <- c(source_errors, figaro$source_errors)
+  synthesis <- require_accounts_sources(
+    selected,
+    figaro$reports$figaro_main_aggregates,
+    figaro$reports$figaro_intermediate_inputs
+  )
+
+  reports <- c(
+    list(oecd = oecd, aquastat = aquastat, ember = ember, network = network, selected_sources = selected),
+    figaro$reports,
+    list(synthesis = synthesis)
+  )
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

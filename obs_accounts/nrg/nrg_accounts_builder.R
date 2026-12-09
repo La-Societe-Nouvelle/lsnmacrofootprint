@@ -83,7 +83,9 @@ build_nrg_obs_accounts <- function(
 
   if (verbose) cat("Loading EUROSTAT data...\n")
 
-  eurostat_data <- load_eurostat_nrg_source(years$year, use_temp_data, verbose)
+  # Series exclues (pays x branche) : voir nrg_excluded_eurostat_series().
+  eurostat_data <- load_eurostat_nrg_source(years$year, use_temp_data, verbose) %>%
+    anti_join(nrg_excluded_eurostat_series(), by = c("country", "industry"))
 
   if (verbose) cat("EROSTAT data loaded\n")
 
@@ -144,10 +146,10 @@ build_nrg_obs_accounts <- function(
   size <- nrow(years)*nrow(figaro_industries)*nrow(figaro_countries)
   if (nrow(figaro_nrg_accounts) != size) {
     error_data <<- figaro_nrg_accounts
-    stop("ERROR - Wrong size for obs accounts (WAS)")
+    stop("ERROR - Wrong size for obs accounts (NRG)")
   } else if (any(is.na(figaro_nrg_accounts$value))) {
     error_data <<- figaro_nrg_accounts
-    stop("ERROR - NA values in obs accounts (WAS)")
+    stop("ERROR - NA values in obs accounts (NRG)")
   }
 
   if (verbose) message("Accounts ready !")

@@ -7,10 +7,13 @@ un package R. Le chargement a ete verifie avec R 4.4.1.
 
 ## Installation
 
-Depuis R ou RStudio, definir le dossier de travail:
+Modifier `config/config.R` **avant** de charger les scripts: le setup relit ce
+fichier a chaque chargement. Sur un nouveau poste, regler
+`install_missing_packages <- TRUE` pour installer les dependances manquantes au
+chargement; avec `FALSE`, le setup signale les packages manquants sans les
+installer.
 
-Sur un nouveau poste, regler d'abord `install_missing_packages <- TRUE` dans
-`config/config.R` pour installer les dependances manquantes au chargement.
+Depuis R ou RStudio, definir le dossier de travail puis charger le setup:
 
 ```r
 setwd("path/to/lsnmacrofootprint")
@@ -22,11 +25,6 @@ installation. Les packages CRAN incluent `readsdmx`, `Rilostat` et
 `rvest`. Si `do_clean_outliers <- TRUE` dans `config/config.R`, `fbi` est aussi
 requis et installe depuis [son depot GitHub](https://github.com/cykbennie/fbi),
 avec `remotes` installe au besoin. Avec `FALSE`, cette dependance est ignoree.
-
-Modifier la configuration **avant** de charger les scripts. Le setup relit ce
-fichier a chaque chargement. `install_missing_packages <- TRUE` y autorise
-l'installation automatique; avec `FALSE`, le setup signale les packages
-manquants sans les installer.
 
 ## Premier calcul
 
@@ -64,19 +62,17 @@ load_figaro_data_from_remote(years = 2010:2030, verbose = TRUE)
 source("scripts/main.R", encoding = "UTF-8")
 ```
 
-Si les fichiers FIGARO d'une annee ont ete remplaces, supprimer avant le calcul
-des empreintes le cache `data_temp/figaro_inverse_leontief_<annee>.parquet`
-correspondant pour qu'il soit recalcule. Le remplacement des fichiers FIGARO
-n'invalide pas automatiquement ce cache.
+Le cache `data_temp/figaro_inverse_leontief_<annee>.parquet` est accompagne
+d'une empreinte des fichiers FIGARO de l'annee (`.inputs.txt`) : il est
+recalcule automatiquement lorsque ces fichiers ont change.
 
 Les comptes sont enregistres dans `output_dir` (par defaut `data_output`) sous
 `accounts_<obs|trd|tgt>_<indic>.csv`, les empreintes sous
 `footprints_<obs|trd|tgt>_<indic>.csv`. Les autres sources sont chargees par les
 builders et peuvent demander des telechargements supplementaires.
 
-Les exports PostgreSQL sont des commandes `upload_*()` distinctes. Ils
-**remplacent les series presentes dans les CSV** apres suppression de leurs
-anciennes lignes en base. Aucun calcul ne declenche d'export implicite.
+Le dossier `db/` contient les exports vers la base de donnees de La Societe
+Nouvelle. Ils sont lances separement : aucun calcul ne declenche d'export.
 
 Les [parametres, workflows et exports](Documentation.md) sont decrits dans la
 documentation detaillee, avec les conventions d'unites et la desagregation.
@@ -97,6 +93,16 @@ serie_id,country,industry,year,aggregate,value,unit,flag,lastupdate
 
 Les comptes cibles et tendanciels reprennent l'unite des comptes observes.
 Les footprints utilisent l'unite de `metadata/metadata_indics.csv`.
+
+La colonne `flag` qualifie l'origine de chaque valeur:
+
+| Flag | Signification |
+| --- | --- |
+| (vide) | Valeur observee, issue directement des sources. |
+| `r` | Valeur completee a partir de la meme serie (interpolation, extrapolation). |
+| `e` | Valeur estimee (imputation par similarite, extension ou modelisation). |
+| `p` | Annee provisoire (`provisional_years` dans `config/config.R`). |
+| `f` | Valeur projetee (series tendancielles et cibles). |
 
 ## Licence
 

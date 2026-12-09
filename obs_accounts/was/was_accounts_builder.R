@@ -96,7 +96,7 @@ build_was_obs_accounts <- function(
   main_aggregates_data <- main_aggregates_data_raw %>%
     filter(industry != "TOTAL") %>%
     pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, NVA)
+    select(country, industry, year, NVA, GVA, PRD)
 
   if (verbose) cat("FIGARO data loaded\n")
 
@@ -110,7 +110,10 @@ build_was_obs_accounts <- function(
   # -------------------------------------------------------------------
   # OECD data
 
-  oecd_data <- load_oecd_was_source(years$year, use_temp_data, verbose)
+  # Russie ecartee : series OCDE erratiques (ex. categorie "_O" : 16,9 Mt en 2010,
+  # 104,8 Mt en 2011, 18,3 Mt en 2012). Ses valeurs sont imputees par similarite.
+  oecd_data <- load_oecd_was_source(years$year, use_temp_data, verbose) %>%
+    filter(country != "RU")
 
   # -------------------------------------------------------------------
   # Building WAS impact vector
@@ -126,10 +129,10 @@ build_was_obs_accounts <- function(
   # use VA to split impacts between FIGARO industries
   va_distribution_eurostat_nace_r2 <- eurostat_correspondence_table_nace_r2 %>%
     merge(main_aggregates_data) %>%
+    group_by(country, nace_r2) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>% # NVA, sinon GVA, sinon PRD
     group_by(year, country, nace_r2) %>%
-    mutate(
-      share_nace_r2 = NVA / sum(NVA, na.rm = TRUE), # /!\ if VA < 0 !
-    ) %>%
+    mutate(share_nace_r2 = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, nace_r2, share_nace_r2)
 
@@ -148,10 +151,10 @@ build_was_obs_accounts <- function(
   # use VA to split impacts between FIGARO industries
   va_distribution_oecd_activities <- table_passage_ocde_data %>%
     merge(main_aggregates_data) %>%
+    group_by(country, oecd_activity, oecd_activity_level) %>%
+    mutate(split_base = get_split_base(NVA, GVA, PRD)) %>% # NVA, sinon GVA, sinon PRD
     group_by(year, country, oecd_activity, oecd_activity_level) %>%
-    mutate(
-      share_oecd_activity = NVA / sum(NVA, na.rm = TRUE), # /!\ if VA < 0 !
-    ) %>%
+    mutate(share_oecd_activity = split_base / sum(split_base, na.rm = TRUE)) %>%
     ungroup() %>%
     select(year, country, industry, oecd_activity, oecd_activity_level, share_oecd_activity)
 
@@ -170,7 +173,9 @@ build_was_obs_accounts <- function(
   # -------------------------
   # Accounts data
 
-  # init accounts data with eurostat (priority) or oecd data
+  # Une source par serie (pays x branche) : Eurostat si la serie a au moins une
+  # valeur Eurostat, sinon OCDE. Les annees manquantes (Eurostat est biennal)
+  # sont completees dans la serie par complete_series(), pas par l'autre source.
   figaro_was_accounts_raw <- figaro_industries %>%
     merge(figaro_countries) %>%
     crossing(years) %>%
@@ -182,15 +187,80 @@ build_was_obs_accounts <- function(
       oecd_was_accounts,
       by = c("year", "country", "industry")
     ) %>%
+    group_by(country, industry) %>%
+    mutate(use_eurostat = any(!is.na(eurostat_value))) %>%
+    ungroup() %>%
     mutate(
-      value = if_else(!is.na(eurostat_value), eurostat_value, oecd_value),
-      flag = if_else(!is.na(eurostat_flag), eurostat_flag, oecd_flag),
+      value = if_else(use_eurostat, eurostat_value, oecd_value),
+      flag = if_else(use_eurostat, eurostat_flag, oecd_flag),
     ) %>%
     select(year, country, industry, value, flag)
 
+  # -------------------------
+  # Industries extractives (B) : dechets estimes a partir de l'extraction
+  #
+  # Pour les pays sans donnee de dechets pour B, les dechets sont estimes par
+  # type de matiere extraite (UNEP) : dechets_B = somme(coef_k x extraction_k),
+  # k = combustibles fossiles, minerais metalliques, mineraux non metalliques.
+  # Les coefficients (positifs ou nuls, sans constante) sont estimes sur les
+  # pays-annees observes. Une imputation par similarite fondee sur la VA ou la
+  # production ne distingue pas mines metalliques et hydrocarbures.
+
+  if (verbose) cat("Estimating mining waste from extraction...\n")
+
+  unep_extraction_data <- load_unep_extraction_was_source(years$year, use_temp_data, verbose)
+
+  extraction_categories <- c("fossil_fuels", "metal_ores", "non_metallic_minerals")
+
+  mining_waste_observations <- figaro_was_accounts_raw %>%
+    filter(industry == "B", !is.na(value)) %>%
+    inner_join(unep_extraction_data, by = c("year", "country")) %>%
+    filter(if_all(all_of(extraction_categories), ~ !is.na(.x)))
+
+  # Moindres carres sous contrainte de positivite : meilleur ajustement parmi
+  # les sous-ensembles de categories dont tous les coefficients sont >= 0.
+  mining_waste_coefs <- setNames(rep(0, length(extraction_categories)), extraction_categories)
+  best_sse <- sum(mining_waste_observations$value^2)
+  for (n_categories in seq_along(extraction_categories)) {
+    for (categories in combn(extraction_categories, n_categories, simplify = FALSE)) {
+      x <- as.matrix(mining_waste_observations[, categories])
+      coefs <- qr.solve(x, mining_waste_observations$value)
+      sse <- sum((mining_waste_observations$value - x %*% coefs)^2)
+      if (all(coefs >= 0) && sse < best_sse) {
+        best_sse <- sse
+        mining_waste_coefs[] <- 0
+        mining_waste_coefs[categories] <- coefs
+      }
+    }
+  }
+
+  if (verbose) {
+    cat("Mining waste coefficients (t waste / t extracted):\n")
+    print(round(mining_waste_coefs, 3))
+  }
+
+  mining_waste_estimates <- unep_extraction_data %>%
+    mutate(
+      industry = "B",
+      mining_waste_value = as.numeric(
+        as.matrix(across(all_of(extraction_categories), ~ coalesce(.x, 0))) %*% mining_waste_coefs
+      )
+    ) %>%
+    select(year, country, industry, mining_waste_value)
+
   # Complete with similarity
+  # 1. series partiellement observees : interpolation / extrapolation (flag "r")
+  # 2. B sans donnee : estimation par l'extraction (flag "e")
+  # 3. autres valeurs manquantes : proxy par similarite (flag "e")
   figaro_was_accounts <- figaro_was_accounts_raw %>%
     complete_series(min_value = 0) %>%
+    left_join(mining_waste_estimates, by = c("year", "country", "industry")) %>%
+    mutate(
+      use_extraction = is.na(value) & !is.na(mining_waste_value),
+      value = if_else(use_extraction, mining_waste_value, value),
+      flag = if_else(use_extraction, "e", flag)
+    ) %>%
+    select(year, country, industry, value, flag) %>%
     proxy_missing_value_by_similarity(., "WAS", min_value = 0) %>%
     select(year, country, industry, value, flag)
 

@@ -98,7 +98,8 @@ build_haz_obs_accounts <- function(
 
   intermediate_inputs_c20_data_raw <- map_dfr(
     years$year,
-    load_local_figaro_intermediate_inputs
+    load_local_figaro_intermediate_inputs,
+    resource_industries = "C20"
   )
 
   figaro_resource_c20 <- intermediate_inputs_c20_data_raw %>%

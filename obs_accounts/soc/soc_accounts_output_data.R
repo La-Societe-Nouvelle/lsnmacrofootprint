@@ -68,7 +68,42 @@ check_soc_obs_accounts_output_data <- function(
   }
 
   urssaf <- coverage(data, scope = "fr_industry", structural_zero_row = TRUE)
-  reports <- list(urssaf = urssaf, synthesis = urssaf)
+
+  # Agregats FIGARO : NVA francaise a laquelle s'applique la part ESS.
+  figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
+  source_errors <- c(source_errors, figaro$source_errors)
+
+  # Le builder s'arrete si une branche francaise a NVA positive n'a pas de
+  # masse salariale URSSAF : la couverture doit etre complete sur ces branches.
+  # Lecture des fichiers FIGARO deja controles (et rafraichis) ci-dessus.
+  fr_required <- map_dfr(years, function(
+    year_i
+  ) {
+    nva <- load_accounts_source_for_check(load_figaro_eco_source, year_i, FALSE, FALSE)
+    if (nrow(nva) == 0L) return(tibble(year = character(), industry = character()))
+    nva %>%
+      filter(country == "FR", aggregate == "NVA", value > 0) %>%
+      transmute(year = as.character(year), industry)
+  })
+
+  urssaf_cells <- if (nrow(data) > 0L) distinct(data, year, industry) else tibble(year = character(), industry = character())
+  missing_fr <- anti_join(fr_required, urssaf_cells, by = c("year", "industry"))
+
+  complete_fr <- tibble(
+    year = years,
+    status = if_else(years %in% missing_fr$year, "NOK", "OK"),
+    missing_industries = vapply(years, function(year_i) {
+      paste(sort(missing_fr$industry[missing_fr$year == year_i]), collapse = ", ")
+    }, character(1), USE.NAMES = FALSE)
+  )
+
+  synthesis <- require_accounts_sources(urssaf, complete_fr, figaro$reports$figaro_main_aggregates)
+
+  reports <- c(
+    list(urssaf = urssaf, urssaf_fr_complete = complete_fr),
+    figaro$reports,
+    list(synthesis = synthesis)
+  )
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

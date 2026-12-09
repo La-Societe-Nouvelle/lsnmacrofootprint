@@ -63,19 +63,12 @@ Les parametres modifiables sont centralises dans `config/config.R`.
 | `default_years` | Plage de reference; les builders conservent leurs propres annees par defaut. |
 | `default_indics` | Indicateurs traites par defaut. |
 | `default_tgt_indics` | Indicateurs pour lesquels une cible est construite. |
+| `provisional_years` | Annees observees publiees comme provisoires (flag `p`; defaut `2025`), voir [Comptes observes](#comptes-observes). |
 | `install_missing_packages` | Si `TRUE`, installe les packages R manquants. |
 | `write_output` | Ecrit les CSV de resultats locaux (defaut: `TRUE`), sans export en base. |
 | `do_clean_outliers` | Active le nettoyage des outliers dans les tendances. |
+| `random_seed` | Graine des simulations Monte Carlo des tendances, appliquee au debut de chaque indicateur (`NULL` : pas de graine). |
 | `verbose` | Active les logs de progression. |
-
-Les secrets de connexion ne doivent pas etre mis dans `config/config.R`.
-`db/stats_db.R` lit les variables d'environnement suivantes:
-
-- `STATSDB_DATABASE`
-- `STATSDB_HOST`
-- `STATSDB_PORT`
-- `STATSDB_USER`
-- `STATSDB_PASSWORD`
 
 ## Arborescence
 
@@ -87,11 +80,12 @@ Les secrets de connexion ne doivent pas etre mis dans `config/config.R`.
 | `trd_accounts/` | Construction des comptes tendanciels. |
 | `tgt_accounts/` | Construction des trajectoires cibles. |
 | `footprints/` | Calcul des empreintes macro-economiques. |
-| `db/` | Connexion PostgreSQL et upload. |
+| `db/` | Connexion a la base de donnees et exports. |
 | `utils/` | Fonctions communes. |
 | `metadata/` | Nomenclatures et tables de correspondance. |
 | `disaggregation/` | Travaux EEIO et desagregation. |
 | `data_figaro/` | Donnees FIGARO locales au format Parquet. |
+| `data_raw/` | Sources brutes telechargees (dont les taux de change OCDE). |
 | `data_temp/` | Cache local, dont l'inverse de Leontief. |
 | `data_output/` | Fichiers CSV produits. |
 
@@ -139,6 +133,13 @@ Colonnes attendues:
 | `flag` | Origine ou qualite de la valeur. |
 | `lastupdate` | Date de production. |
 
+Annees provisoires : `provisional_years` (`config/config.R`, 2025 par defaut)
+liste les annees observees publiees comme provisoires, signalees `p` dans les
+comptes et les empreintes. Pour ces annees, les impacts sont modelises en
+l'absence de donnees publiees, ou les donnees FIGARO definitives ne sont pas
+encore disponibles. Les valeurs peuvent donc etre revisees aux mises a jour
+suivantes.
+
 Les builders disposent d'un argument `verbose` pour afficher les grandes etapes:
 chargement des metadata, chargement FIGARO, construction des comptes et donnees
 finales.
@@ -147,7 +148,10 @@ finales.
 
 Tous les producteurs observes et les controles `check_*_obs_accounts_output_data()` partagent
 les chargeurs des fichiers `obs_accounts/<indic>/<indic>_accounts_sources.R`.
-Ils appliquent les memes filtres, correspondances et conversions d'unites.
+Chaque controle couvre toutes les entrees lues par son builder, y compris les
+fichiers FIGARO annuels (agregats, et consommations intermediaires pour HAZ et
+WAT), avec les memes filtres, correspondances et regles de priorite entre
+sources.
 Les caches Eurostat ecrits par ces chargeurs utilisent `TIME_PERIOD` et
 `OBS_VALUE`. Les anciens caches `time`/`values` sont convertis en memoire a la
 lecture, sans etre reecrits. Les autres formats sont conserves selon la source:
@@ -162,12 +166,12 @@ delimites par des points-virgules.
 | GHG | Eurostat, extension EDGAR/AEA et OCDE. |
 | HAZ | Quantites et unites de production PRODCOM. |
 | IDR | Fichiers BTS de l'Insee et parts de remuneration ILOSTAT par decile. |
-| KNW | Depenses ANBERD, couts de formation Eurostat CVT et agregats OCDE STAN. |
-| MAT | Extraction domestique UNEP, par categorie de matieres. |
-| NRG | Comptes Eurostat et donnees JRC de reference. |
+| KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
+| MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse ; une source par serie pays x categorie. |
+| NRG | Comptes Eurostat (series ecartees : `nrg_excluded_eurostat_series()`) et donnees JRC de reference. |
 | SOC | Masses salariales URSSAF, dont le champ ESS. |
-| WAS | Production de dechets Eurostat et OCDE. |
-| WAT | Prelevements d'eau OCDE. |
+| WAS | Production de dechets Eurostat et OCDE (une source par serie, Russie OCDE ecartee) ; extraction UNEP pour les industries extractives. |
+| WAT | Prelevements d'eau OCDE ; AQUASTAT (Banque mondiale) et production thermique Ember pour les pays absents de l'OCDE. |
 
 Les controles lisent uniquement les caches locaux par defaut
 (`use_temp_data = TRUE`, `refresh_sources = FALSE`). Un cache absent ou invalide
@@ -195,25 +199,48 @@ la plage d'annees presente dans le cache par celle demandee.
 
 Ces rapports mesurent la disponibilite des donnees chargees avant imputation.
 Les sources reparties par NVA sont controlees avant cette repartition: le rapport
-ne valide pas ses poids. GEQ et les couts CVT de KNW reprennent la selection des
-annees les plus proches appliquee par leurs builders. Le rapport peut donc
+ne valide pas ses poids. Les couts CVT de KNW reprennent la selection des
+annees les plus proches appliquee par leur builder. Le rapport peut donc
 montrer une couverture pour une annee utilisant des donnees d'une autre annee.
-Le chargeur ILOSTAT IDR conserve les libelles d'annees source de son calcul actuel.
+Les chargeurs ILOSTAT de GEQ et IDR ne retiennent que les annees observees ; les
+annees manquantes d'un pays sont completees par `complete_series()`.
 Les conversions monetaires ANBERD sont appliquees apres chargement par le builder;
-leur controle ne telecharge pas de taux de change.
+le controle verifie la presence d'un taux pour chaque zone ANBERD et chaque annee,
+sans telechargement hors rafraichissement explicite. ANBERD est charge en monnaie
+nationale (`XDC`, cache `DSD_ANBERD_XDC.csv`) puis converti en euros au taux de
+change de marche de chaque pays (`OECD_ANBERD_CURRENCIES.csv`), comme les
+agregats FIGARO; les montants en USD PPA ne sont plus utilises.
+Le volet R&D de KNW ne retient que les frais de personnel : la part des frais de
+personnel dans la R&D des entreprises (Eurostat `rd_e_berdcostr2`, cache
+`rd_e_berdcostr2.csv`) est interpolee entre les annees publiees, puis prise
+pour l'activite la plus fine disponible (`eurostat_berd_correspondence_table_nace_r2.csv`),
+la section ou le total national. A defaut, la mediane annuelle des pays
+renseignes est utilisee et la valeur est signalee `e`.
+Les taux de change OCDE (`utils/utils_monetary_conversion.R`) sont des sources
+brutes stockees dans `data_raw/OECD_<devise>.csv` et lues via
+`read_accounts_source_cache()` : `use_temp_data = FALSE` force le telechargement,
+`allow_download = FALSE` interdit tout acces reseau. Un taux absent ou un echec de
+telechargement arrete le calcul (aucun ancien cache ni parite fixe de secours).
 
 `status = "OK"` signifie qu'au moins une unite source exploitable est presente;
-les pourcentages donnent la couverture. IDR requiert les quatre deciles utilises
-par le calcul; GEQ controle les trois valeurs de remuneration par secteur.
-Pour KNW, la synthese exige ANBERD, CVT et les deux agregats STAN. Pour ART et SOC,
-la couverture etrangere reste structurellement complete puisque leurs comptes
-sont fixes a zero hors France. Le diagnostic JRC de NRG reste charge par son
-builder mais son coefficient n'est pas applique au resultat.
-
-Le controle IDR ne verifie pas encore la presence des quatre deciles francais
-requis comme reference pour chaque annee : un statut `OK` peut donc preceder un
-echec du builder. La synthese KNW verifie les sources separement et ne garantit
-pas leur intersection sur les memes cles `(year, country, industry)`.
+les pourcentages donnent la couverture. Dans la synthese, une annee n'est `OK`
+que si chacune des entrees requises par le builder l'est aussi (fichiers FIGARO
+compris). Les conditions qui arretent un builder sont controlees :
+- IDR : indice ILOSTAT francais valide (quatre deciles, valeur finie et
+  positive) pour chaque annee ; le rapport `blocking` liste les annees publiees
+  sans indice francais, qui arretent le builder pour toute la plage demandee ;
+- SOC : masse salariale URSSAF pour chaque branche francaise a NVA positive
+  (rapport `urssaf_fr_complete`) ;
+- KNW : taux de change par zone et par annee (`exchange_rates`), part BERD des
+  frais de personnel lisible ;
+- NRG : source JRC lisible.
+GEQ controle les trois valeurs de remuneration par secteur. Pour KNW, la synthese
+mesure la disponibilite conjointe ANBERD x BERD (`research`) et CVT x STAN sur les
+memes cles `(year, country, industry)` (`training_stan`). Pour WAT, une cellule
+n'est couverte que si le pays-annee dispose de prelevements de distribution
+(section E OCDE ou usages municipaux AQUASTAT). Pour ART et SOC, la couverture
+etrangere reste structurellement complete puisque leurs comptes sont fixes a zero
+hors France. Le coefficient JRC de NRG n'est pas applique au resultat.
 
 Les chargeurs et les controles sont charges par `scripts/setup.R` pour les douze
 indicateurs. Les calculs de repartition, de trajectoire et d'imputation restent
@@ -222,9 +249,90 @@ dans les builders et leurs utilitaires.
 Pour GHG, la synthese retient Eurostat, puis l'extension, puis l'OCDE pour chaque
 cle `(year, country, industry)`. Le rapport inclut `estimated` pour la couverture
 de l'extension et `selected_sources` pour les lignes effectivement retenues.
-L'extension conserve son perimetre actuel, limite a 2024. Le chargeur OCDE
+L'extension couvre les annees demandees comprises entre la derniere annee
+d'`env_ac_ghgfp` + 1 et l'annee precedant l'annee courante ; elle est vide si
+Eurostat est a jour. Elle prolonge les series Eurostat par l'evolution d'une
+estimation EDGAR (`estimate_ghg_from_edgar(official_aea = FALSE)`, meme methode
+pour tous les pays, cache `estimated_ghg_edgar_<annees>.csv`) : valeur = Eurostat
+(derniere annee) x estimation (annee) / estimation (derniere annee Eurostat), par
+pays et branche (evolution du pays si celle de la branche est incalculable). Pour
+les pays de l'UE, les evolutions par branche sont recalees pour que le total du
+pays suive l'evolution des emissions trimestrielles Eurostat (`env_ac_aigg_q`,
+total branches et menages, cache `env_ac_aigg_q.csv`). Les pays sans serie
+Eurostat (ME) ne sont pas estimes. Les valeurs de l'extension sont signalees `e`,
+sauf sur les annees provisoires (`provisional_years`, voir plus haut) ou `p`
+remplace tout autre flag.
+EDGAR : version `EDGAR_2026_GHG` ; une annee absente d'un fichier (gaz
+fluores 2025) reprend la derniere annee disponible. Les donnees OCDE de transport
+aerien et maritime non encore publiees sont reconduites depuis la derniere annee
+(aerien : x evolution mondiale de l'aviation EDGAR). L'agregat EDGAR
+Serbie-Montenegro (`SCG`) est reparti entre RS et ME au prorata de leur
+production FIGARO, et les totaux CO2e sont planchers a zero. Un test sur 2023-2024
+(Eurostat 2023 prolonge, compare a Eurostat 2024) donne un ecart au total pays de
+moins de 1 % hors Europe ; pour l'UE, 0,6 % avec le recalage trimestriel (2,2 %
+avec l'evolution EDGAR seule, 3,2 a 3,4 % pour une reconduction ou une tendance).
+Le builder GHG observe couvre 2010-2025. Le chargeur OCDE
 reutilise le cache de production `oecd_aea_<debut>_<fin>.csv`, y compris pour un
 controle portant sur une partie de sa periode, ou l'ancien `DSD_AEA_GHG.csv`.
+
+Pour KNW, WAS et WAT, la repartition d'une activite source entre branches
+FIGARO utilise `get_split_base()` (`utils/utils_figaro_data.R`) : la NVA si
+toutes ses valeurs sont positives sur la periode pour le pays et l'activite,
+sinon la GVA, sinon la production. Les parts ne sont donc jamais negatives.
+
+Pour WAS, la categorie OCDE `T98` (dechets des menages pour compte propre) est
+exclue de la table de passage : comme `EP_HH` chez Eurostat, ce sont des dechets
+de consommation finale, non rattaches a une branche.
+
+Regle de choix des sources (MAT, WAS) : une seule source par serie, sans
+alternance d'une annee a l'autre. Pour MAT (serie pays x categorie de matiere),
+Eurostat `env_ac_mfa` (cache `env_ac_mfa_de.csv`, pays europeens) si la serie a
+au moins une valeur Eurostat, sinon UNEP ; les annees manquantes sont completees
+dans la source retenue par `complete_series()`. Pour WAS (serie pays x branche),
+Eurostat si la serie a au moins une valeur Eurostat, sinon OCDE ; les annees
+impaires (Eurostat est biennal) sont completees par `complete_series()`.
+Le Royaume-Uni (`UK` chez Eurostat, 2010-2018) est rattache a `GB`. Les donnees
+OCDE de la Russie, erratiques, sont ecartees : la Russie est imputee par
+similarite.
+
+Pour MAT, la biomasse est affectee directement par sous-categorie : cultures,
+residus de recolte, fourrages et biomasse paturee (et chasse et cueillette
+Eurostat, MF143) -> A01 ; bois -> A02 ; peche et autres prelevements aquatiques
+(UNEP : prelevements sauvages) -> A03. Les autres categories vont a B.
+Le reste du monde FIGARO (`FIGW1`) est calcule en residu : total
+mondial UNEP (`World`) moins la somme des pays FIGARO, par categorie de matiere.
+Les entites historiques UNEP ramenees au meme code pays (USSR/RU, Sudan
+(Former)/SD...) sont agregees.
+
+Pour WAS, les dechets des industries extractives (B) des pays sans donnee sont
+estimes a partir de l'extraction UNEP par type de matiere :
+`dechets_B = somme(coef_k x extraction_k)` pour les combustibles fossiles, les
+minerais metalliques et les mineraux non metalliques. Les coefficients (positifs
+ou nuls, sans constante) sont estimes a chaque calcul sur les pays-annees
+observes. Ces valeurs sont signalees `e`.
+
+L'imputation par similarite (`proxy_missing_value_by_similarity()`) rapporte les
+indicateurs d'intensite (GHG, HAZ, MAT, NRG, WAS, WAT) a la production des pays
+donneurs, puis applique l'intensite a la production du pays a completer. Les
+taux et indices restent imputes en valeur. Lorsque les statistiques structurelles
+d'entreprises de l'OCDE ne permettent pas de choisir les pays donneurs, la
+methode de repli combine trois criteres, ponderes a parts egales : la part de la
+branche dans le PIB, la structure globale de l'economie (ecart entre les parts
+de production de toutes les branches) et le niveau de developpement (log du PIB
+par habitant en PPA, Banque mondiale, cache `WB_NY.GDP.PCAP.PP.KD.csv`; `FIGW1`
+prend l'agregat des pays a revenu faible et intermediaire). Chaque distance est
+rapportee a sa mediane parmi les candidats. Un critere non calculable est ignore
+et les poids restants sont renormalises (la part dans le PIB l'est lorsque la VA
+nette de la branche est negative ou nulle). Le score de similarite est adouci
+(`1 / (distance + mediane des 5 plus petites distances)`), pour les deux methodes
+de choix des donneurs, afin de ne pas concentrer le poids sur un seul pays.
+Les pays donneurs (5 au plus) sont choisis une fois par serie pays x branche,
+parmi les pays dont la serie est complete (`complete_series()` est applique
+avant). Chaque annee manquante recoit la moyenne ponderee des valeurs (ou
+intensites) des donneurs la meme annee ; pour une intensite, si aucun donneur
+n'a de production cette annee, la moyenne sur l'ensemble de la periode. Une
+production (ou VA) nulle du pays a completer donne une valeur nulle. Le nombre
+de processus paralleles se regle par l'option `similarity_proxy_workers`.
 
 ## Comptes tendanciels
 
@@ -243,6 +351,11 @@ accounts_trd_<indic>.csv
 
 Les projections utilisent les helpers dans `trd_accounts/`, notamment les
 simulations Monte Carlo, regressions et fallbacks de croissance.
+Les modeles retenus sont combines avec des poids inverses a leur erreur. Cette
+erreur compare l'historique a une retropolation depuis la derniere observation,
+selon l'ecart en annees. Le taux de croissance annuel moyen est calcule sur
+l'ecart en annees, y compris pour les series biennales (WAS). La graine
+`random_seed` rend les tirages Monte Carlo reproductibles.
 
 ## Comptes cibles
 
@@ -264,20 +377,62 @@ Les sorties sont ecrites dans:
 accounts_tgt_<indic>.csv
 ```
 
-Les coefficients annuels des cibles MAT/WAS (2030) et GEQ/SOC (2050) utilisent
-la duree entre la derniere annee observee et l'annee objectif. Par exemple, une
-base 2024 et une cible 2030 representent six periodes annuelles, de 2025 a 2030.
+Les cibles ne concernent que la France et vont jusqu'a l'annee `horizon` des
+builders (2030 par defaut). Les coefficients annuels des cibles
+MAT/WAS/KNW/NRG (2030) et GEQ/SOC (2050) utilisent la duree entre la derniere
+annee observee et l'annee objectif ; les cibles 2030 sont maintenues au-dela.
+Par exemple, une base 2024 et une cible 2030 representent six periodes
+annuelles, de 2025 a 2030.
+
+La cible GHG France suit la SNBC 3 (trajectoires annuelles par secteur, nettes du
+CCS fossile, `tgt_accounts/ghg/snbc3_detail.csv`, feuille "Resultats detailles
+GES" du tableur officiel SNBC 3 mise en format long) : cible = derniere
+observation x evolution du secteur SNBC
+depuis l'annee observee (`snbc3_sector_lines.csv`,
+`snbc3_correspondence_table.csv`). Elle n'est pas soumise aux contraintes de
+monotonie, la SNBC prevoyant des hausses temporaires pour certains secteurs.
+
 La cible WAS vaut 95 % de l'intensite de 2010 (`value / NVA`), puis les intensites
 projetees sont reconverties en volumes avec la NVA de chaque annee.
 
 Apres reprise des tendances pour les pays etrangers, les contraintes de
 monotonie (`cummin`/`cummax`) et les bornes par rapport a la base s'appliquent
-encore a ces pays. Le resultat final peut donc differer de la tendance.
+encore a ces pays. Le resultat final peut donc differer de la tendance. Pour GHG,
+la France suit la SNBC 3 sans ces contraintes.
 
 Pour les comptes SOC observes, une masse salariale totale nulle ou negative
 donne une part ESS de zero.
 
 Les comptes WAT observes sont exprimes en milliers de metres cubes (`THS_M3`).
+La consommation d'eau correspond a l'eau qui n'est pas restituee sans
+alteration au milieu de prelevement. Les prelevements propres des sections OCDE
+(hors distribution publique, section E) sont donc consommes en totalite, sauf
+pour D35 (refroidissement des centrales) : 3 %, valeur francaise (environ 12 %
+des 4,1 Md m3 consommes, SDES/MTE 2010-2019, rapportes aux prelevements; 97 %
+restitues selon EDF) appliquee a tous les pays. `coefficients_consommation.csv`
+(facteurs de consommation de France Strategie, 2024) est conserve comme archive
+et n'est plus lu.
+L'eau prelevee pour la distribution publique (section E) est repartie : 20,8 %
+de pertes affectees a E36 (SISPEA, rapport 2024, rendement de 79,2 %), 20 %
+fournis aux activites economiques (France Strategie, 2024, note n° 136) et
+repartis entre branches au prorata de leurs achats de E36 national (entrees
+intermediaires FIGARO, hors achats de E36), le reste (menages) hors comptes de
+branches. Ces parts francaises s'appliquent a tous les pays.
+Pour les pays absents des donnees OCDE sur toute la periode (Chine, Inde,
+Indonesie, `FIGW1`, etc.), les prelevements viennent d'AQUASTAT (FAO, via l'API de la Banque
+mondiale, cache `WB_AQUASTAT_WATER_WITHDRAWAL.csv`) : agriculture -> section A,
+39 % des prelevements industriels -> sections B, C et F (part mediane hors
+energie des pays OCDE, 2015-2019 ; les prelevements industriels AQUASTAT
+incluent le refroidissement des centrales), usages municipaux -> reseau de
+distribution. La consommation de D35 y est estimee a 1 m3 par MWh thermique
+(charbon, gaz, autres fossiles, nucleaire, bioenergie ; Ember, cache
+`ember_generation_yearly.csv`), valeur francaise coherente avec le coefficient
+de 3 %. Les services (GTU) n'ont pas de prelevements propres dans ce cas.
+`FIGW1` est calcule en residu (monde - pays FIGARO). Ces valeurs sont signalees
+`e`. Les valeurs AQUASTAT sont souvent prolongees a l'identique d'une annee a
+l'autre. Les pays presents dans l'OCDE pour une partie des annees seulement
+(Etats-Unis : 2010, 2015, 2020) restent sur l'OCDE, completee par
+interpolation et extrapolation.
 `estimate_ghg_from_edgar()` retourne des milliers de tonnes equivalent CO2
 (`THS_TCO2E`); le builder GHG multiplie ces valeurs par 1 000 pour produire les
 comptes observes en tonnes equivalent CO2 (`TCO2E`).
@@ -329,9 +484,6 @@ avant le setup pour ne pas exiger la dependance `fbi`.
 finale, qui retourne la table et n'ecrit `nace_a732_fpt.csv` que si l'option est
 activee. Les CSV intermediaires EEIO restent necessaires a cette compilation.
 
-Les exports PostgreSQL utilisent les commandes distinctes `upload_*()`;
-aucun workflow de calcul ne les appelle implicitement.
-
 ## Donnees FIGARO
 
 Les donnees FIGARO locales sont chargees depuis `data_figaro`.
@@ -350,8 +502,8 @@ load_figaro_data_from_remote(years = 2010:2030, verbose = TRUE)
 `https://api.sinese.fr/v2/figarodata/`. Pour chaque annee, il telecharge les
 agregats principaux, consommations intermediaires et consommations de capital,
 puis le fichier commun `figaro_na_prices.parquet`. Il ecrit dans `data_figaro`
-et remplace les fichiers demandes s'ils existent deja. Aucun acces PostgreSQL
-n'est necessaire. Un sous-ensemble d'annees suffit pour un calcul isole, comme
+et remplace les fichiers demandes s'ils existent deja. Aucun acces a la base de
+donnees n'est necessaire. Un sous-ensemble d'annees suffit pour un calcul isole, comme
 l'exemple ECO 2024 du README; les tendances necessitent aussi les annees futures.
 
 Fonctions principales:
@@ -407,13 +559,14 @@ data_temp/figaro_inverse_leontief_<year>.parquet
 
 Logique de cache:
 
-1. si le fichier n'existe pas, la matrice est calculee puis enregistree;
+1. la matrice est recalculee puis enregistree si le fichier ou son empreinte
+   `figaro_inverse_leontief_<year>.inputs.txt` manque, ou si cette empreinte
+   (version de la methode et sommes md5 des trois fichiers FIGARO de l'annee)
+   ne correspond plus aux fichiers presents;
 2. dans tous les cas, la matrice est ensuite rechargee depuis le fichier.
 
-Si les fichiers FIGARO d'une annee ont ete remplaces, supprimer avant le calcul
-des empreintes le cache `data_temp/figaro_inverse_leontief_<annee>.parquet`
-correspondant pour qu'il soit recalcule. Le remplacement des fichiers FIGARO
-n'invalide pas automatiquement ce cache.
+Le remplacement des fichiers FIGARO d'une annee entraine donc le recalcul de
+son inverse de Leontief, sans purge manuelle.
 
 Colonnes principales des footprints:
 
@@ -430,42 +583,13 @@ Colonnes principales des footprints:
 | `lastupdate` | Date de production. |
 | `indic` | Indicateur conserve en fin de tableau par le builder, absent des CSV. |
 
-## Upload PostgreSQL
+## Dossier db
 
-Les identifiants proviennent des variables d'environnement `STATSDB_DATABASE`,
-`STATSDB_HOST`, `STATSDB_PORT`, `STATSDB_USER` et `STATSDB_PASSWORD`.
-
-La connexion est creee par:
-
-```r
-get_connection_db()
-```
-
-Les fonctions d'upload sont dans `db/upload.R` et sont chargees par
-`scripts/setup.R`.
-
-```r
-upload_accounts_data(output_dir = output_dir, verbose = TRUE)
-upload_footprints_data(output_dir = output_dir, verbose = TRUE)
-```
-
-| Fonction | Source | Table cible |
-| --- | --- | --- |
-| `upload_accounts_data()` | `data_output/accounts_*.csv` | `impacts.direct_impacts` |
-| `upload_footprints_data()` | `data_output/footprints_*.csv` | `macrodata.macro_fpt` |
-
-`upload_accounts_data()` retire `unit` avant l'insertion.
-`upload_footprints_data()` retire `unit` et ajoute `currency = "CPEUR"`.
-Chaque fonction selectionne ensuite les colonnes destinees a sa table cible.
-Pour chaque `serie_id` present dans les donnees a exporter, les fonctions
-suppriment toutes les lignes existantes de cette serie, puis inserent les lignes
-des CSV avec `DBI::dbWriteTable(..., append = TRUE)`. Il faut donc fournir des
-series completes: un extrait remplace lui aussi toute la serie correspondante.
-Les series absentes des fichiers restent en base. La suppression et l'insertion
-ne sont pas encore englobees dans une transaction commune (correction CT8).
-`upload_footprints_data(series = ...)` permet de selectionner les series a
-remplacer. Ces fonctions lisent `data_output` par defaut; passer `output_dir`
-explicitement si la configuration utilise un autre dossier.
+Le dossier `db/` contient la connexion a la base de donnees de La Societe
+Nouvelle et les fonctions d'export des CSV produits. Ces exports sont lances
+separement : aucun calcul ni workflow ne les declenche. Les identifiants de
+connexion sont lus dans des variables d'environnement et ne doivent pas figurer
+dans le depot, ni dans `config/config.R`.
 
 ## Desagregation A*732
 
@@ -498,7 +622,6 @@ propres aux modeles; le traitement conserve notamment une annee de prix 2022.
 | Cibles | `build_<indic>_tgt_accounts()` |
 | Orchestration | `update_obs_accounts()`, `update_trd_accounts()`, `update_tgt_accounts()` |
 | Footprints | `build_footprints()` |
-| Base | `get_connection_db()`, `upload_accounts_data()`, `upload_footprints_data()` |
 | FIGARO | `load_local_figaro_main_aggregates()`, `load_local_figaro_intermediate_inputs()` |
 | Nettoyage | `clean_outliers()`, `proxy_missing_value_by_similarity()` |
 
@@ -507,7 +630,5 @@ propres aux modeles; le traitement conserve notamment une annee de prix 2022.
 - Les dossiers et chemins du projet sont en minuscules.
 - Les scripts supposent un lancement depuis la racine du projet ou via
   `scripts/main.R`, qui repositionne le working directory.
-- Les fonctions d'upload remplacent les series selectionnees apres suppression
-  de leurs anciennes lignes; fournir des series completes.
 - Les gros calculs de footprints dependent fortement du cache FIGARO et du
   cache de l'inverse de Leontief.
