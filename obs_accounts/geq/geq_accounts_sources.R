@@ -36,8 +36,7 @@ load_ilostat_geq_source <- function(
     filter(
       classif2 == "CUR_TYPE_PPP",
       str_starts(classif1, "ECO_ISIC4_"),
-      sex %in% c("SEX_M","SEX_F","SEX_T"),
-      best_source == 1
+      sex %in% c("SEX_M","SEX_F","SEX_T")
     ) %>%
     # keep closest years
     crossing(years) %>%

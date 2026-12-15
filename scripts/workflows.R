@@ -54,7 +54,7 @@ update_trd_accounts <- function(
   write_output      = TRUE,
   verbose           = FALSE,
   do_clean_outliers = TRUE,
-  use_moirai        = FALSE
+  use_timestral     = FALSE
 ) {
   # --------------------------------------------------
   # Source script
@@ -76,7 +76,7 @@ update_trd_accounts <- function(
       write_output = write_output,
       do_clean_outliers = do_clean_outliers,
       verbose = verbose,
-      use_moirai = use_moirai
+      use_timestral = use_timestral
     )
 
     # -> Next indic

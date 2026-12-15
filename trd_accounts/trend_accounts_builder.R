@@ -22,7 +22,7 @@ build_trd_accounts <- function(
   verbose = FALSE,
   write_output = TRUE,
   do_clean_outliers = TRUE,
-  use_moirai = FALSE
+  use_timestral = FALSE
 ) {
   if (verbose) print(paste0("Computing trend for indic ", toupper(indic_i)))
   # -------------------------------------------------------------------
@@ -33,7 +33,7 @@ build_trd_accounts <- function(
 
   source("trd_accounts/utils_montecarlo_forecasts.R")
   source("trd_accounts/utils_regression_forecasts.R")
-  source("trd_accounts/utils_moirai_forecasts.R")
+  source("trd_accounts/utils_timestral_forecasts.R")
 
   # -------------------------------------------------------------------
   # Metadata
@@ -128,7 +128,7 @@ build_trd_accounts <- function(
         trend_years = trend_years,
         constraint = metadata_indic,
         verbose = verbose,
-        use_moirai = use_moirai
+        use_timestral = use_timestral
       )
     ) %>%
     mutate(
@@ -230,7 +230,7 @@ compute_serie_forecast <- function(
   n_mc_simulations = 2000,
   constraint,
   verbose = FALSE,
-  use_moirai = FALSE
+  use_timestral = FALSE
 ) {
   if (verbose) message("Construction de la tendance pour ",unique(data$country)," - ",unique(data$industry))
   # --------------------------------------------------
@@ -239,17 +239,17 @@ compute_serie_forecast <- function(
   forecast_horizon <- length(trend_years)
 
   # --------------------------------------------------
-  # Case - near-constant serie
+  # Case - near-constant serie, or jump between consecutive values (last value)
 
   is_constant_serie <- is_near_constant_serie(data$value)
 
-  if (is_constant_serie) {
+  if (is_constant_serie || has_jump_serie(data$value)) {
 
     return(tibble(
       year     = trend_years,
       country  = unique(data$country),
       industry = unique(data$industry),
-      value    = stats::median(data$value)
+      value    = if (is_constant_serie) stats::median(data$value) else tail(data$value[!is.na(data$value)], 1)
     ))
   }
 
@@ -293,11 +293,11 @@ compute_serie_forecast <- function(
   )
 
   # --------------------------------------------------
-  # Run Moirai forecast (optional)
+  # Run Timestral forecast (optional)
 
-  moirai_forecast <- if (use_moirai) {
-    if (verbose) print("Calcul des prévisions - Moirai")
-    run_moirai_forecasts(
+  timestral_forecast <- if (use_timestral) {
+    if (verbose) print("Calcul des prévisions - Timestral")
+    run_timestral_forecasts(
       data = data,
       forecast_horizon = forecast_horizon,
       constraint = constraint,
@@ -317,10 +317,18 @@ compute_serie_forecast <- function(
     forecasts = c(
       mc_forecasts,
       list(regression_forecasts),
-      list(moirai_forecast)
+      list(timestral_forecast)
     ),
     constraint = constraint
   )
+
+  # --------------------------------------------------
+  # Timestral replaces the mix: multi-year step, no model kept, or mix above 3 x historical max
+
+  if (!is.null(timestral_forecast) && (min(diff(as.integer(data$year))) > 1 || is.null(final_forecast) ||
+    !isTRUE(max(abs(final_forecast)) <= 3 * max(abs(data$value), na.rm = TRUE)))) {
+    final_forecast <- timestral_forecast
+  }
 
   # --------------------------------------------------
   # Fallback

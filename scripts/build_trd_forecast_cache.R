@@ -14,7 +14,7 @@ suppressPackageStartupMessages({
 source("db/stats_db.R")
 source("trd_accounts/utils_montecarlo_forecasts.R")
 source("trd_accounts/utils_regression_forecasts.R")
-source("trd_accounts/utils_moirai_forecasts.R")
+source("trd_accounts/utils_timestral_forecasts.R")
 source("trd_accounts/trend_accounts_builder.R")
 
 # --------------------------------------------------------------------------
@@ -104,7 +104,7 @@ for (indic_i in indics) {
       )
     ) %dofuture% {
       res <- tryCatch(
-        compute_serie_forecast(serie_data, trend_years, constraint = constraint, use_moirai = TRUE),
+        compute_serie_forecast(serie_data, trend_years, constraint = constraint, use_timestral = TRUE),
         error = function(e) NULL
       )
       if (!is.null(res)) res$indic <- indic_i

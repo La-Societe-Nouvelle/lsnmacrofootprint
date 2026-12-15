@@ -26,5 +26,5 @@ write_output <- TRUE
 do_clean_outliers <- TRUE
 verbose <- TRUE
 
-# Moirai forecast candidate (CC-BY-NC-4.0).
-do_use_moirai <- TRUE
+# Timestral-5M forecast candidate (Modified MIT).
+do_use_timestral <- TRUE

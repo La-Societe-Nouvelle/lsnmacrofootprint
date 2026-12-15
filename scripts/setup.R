@@ -43,12 +43,12 @@ project_packages <- list(
   github = c(fbi = "cykbennie/fbi")
 )
 
-# FBI si le nettoyage des valeurs atypiques est actif, reticulate si Moirai est actif.
-project_dependencies <- function(do_clean_outliers = TRUE, use_moirai = isTRUE(do_use_moirai)) {
+# FBI si le nettoyage des valeurs atypiques est actif, reticulate si Timestral est actif.
+project_dependencies <- function(do_clean_outliers = TRUE, use_timestral = isTRUE(do_use_timestral)) {
   c(
     project_packages$cran,
     if (isTRUE(do_clean_outliers)) names(project_packages$github),
-    if (isTRUE(use_moirai)) "reticulate"
+    if (isTRUE(use_timestral)) "reticulate"
   )
 }
 
@@ -145,7 +145,7 @@ source_project_file("utils/utils_accounts_sources.R")
 # Charger les modeles de prevision avant le builder qui les utilise.
 source_project_file("trd_accounts/utils_montecarlo_forecasts.R")
 source_project_file("trd_accounts/utils_regression_forecasts.R")
-source_project_file("trd_accounts/utils_moirai_forecasts.R")
+source_project_file("trd_accounts/utils_timestral_forecasts.R")
 source_project_file("trd_accounts/trend_accounts_builder.R")
 
 # --- Comptes observes et controles de disponibilite des sources ----------------
