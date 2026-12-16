@@ -52,16 +52,22 @@ check_haz_obs_accounts_output_data <- function(
 
   # --- Disponibilite des sources effectivement utilisees ----------------------
 
+  # PRODCOM publie les pays declarants ; env_chmhaz ne couvre que le total UE27
+  # et FAOSTAT est suivi sur le total mondial. Seul PRODCOM est indispensable
+  # chaque annee : le recalage est neutre sans env_chmhaz, et FAOSTAT est
+  # prolonge a partir de l'annee la plus proche.
   data <- load_source("prodcom", load_prodcom_haz_source)
-  products <- read.csv(
-    "obs_accounts/haz/reference-substances.txt",
-    sep = "\t",
-    check.names = FALSE,
-    colClasses = "character"
-  )$`PRODCOM Code`
-  data <- data %>% filter(!is.na(value))
-  if (nrow(data) > 0L) data <- data %>% filter(product %in% products)
+  if ("total" %in% names(data)) data <- data %>% filter(!is.na(total))
   prodcom <- coverage(data, scope = "country")
+
+  yearly_status <- function(
+    data
+  ) {
+    tibble(year = years, status = if_else(years %in% data$year, "OK", "NOK"))
+  }
+  chmhaz <- yearly_status(load_source("chmhaz", load_chmhaz_source))
+  fertilizers <- load_source("faostat", load_faostat_haz_source)
+  faostat <- yearly_status(fertilizers)
 
   # FIGARO : agregats et consommations intermediaires (achats de C20).
   figaro <- check_figaro_accounts_sources(
@@ -74,8 +80,9 @@ check_haz_obs_accounts_output_data <- function(
     figaro$reports$figaro_main_aggregates,
     figaro$reports$figaro_intermediate_inputs
   )
+  synthesis <- require_accounts_source_loaded(synthesis, fertilizers)
 
-  reports <- c(list(prodcom = prodcom), figaro$reports, list(synthesis = synthesis))
+  reports <- c(list(prodcom = prodcom, chmhaz = chmhaz, faostat = faostat), figaro$reports, list(synthesis = synthesis))
 
   # --- Rapports et erreurs de chargement --------------------------------------
 

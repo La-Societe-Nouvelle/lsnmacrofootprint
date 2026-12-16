@@ -4,12 +4,17 @@
 #' Non-financial FIGARO accounts builder for hazardous substances use (HAZ)
 #'
 #' Main sources :
-#'   - PRODCOM (Eurostat)
+#'   - PRODCOM (Eurostat), total and sold production
+#'   - Production of chemicals by hazard class, env_chmhaz (Eurostat)
+#'   - Fertilizers production (FAOSTAT), for countries outside PRODCOM
+#'   - FIGARO (C20 output and intermediate uses of C20 products)
 #'
 #' Output data
 #'   Accounts are in tonnes
 #'
-#' Missing values filled by proxy using industry and country similarity.
+#' Production is estimated for every FIGARO country, then allocated to users:
+#' captive use to the producing C20 industry, sales to the purchasers of C20
+#' products, domestic and foreign.
 #'
 #' build_haz_obs_accounts()
 
@@ -26,9 +31,8 @@ build_haz_obs_accounts <- function(
   source("utils/utils_figaro_data.R")
   source("utils/utils_accounts_sources.R", encoding = "UTF-8-BOM")
   source("obs_accounts/haz/haz_accounts_sources.R", encoding = "UTF-8-BOM")
+  source("obs_accounts/haz/haz_production.R", encoding = "UTF-8-BOM")
   source("utils/utils_imputations.R")
-  source("utils/utils_proxy_by_similarity.R")
-  source("utils/utils_outliers.R")
 
   # -------------------------------------------------------------------
   # Metadata
@@ -58,19 +62,11 @@ build_haz_obs_accounts <- function(
     ) %>%
     select(country)
 
-  haz_products <- read.csv(
-    "obs_accounts/haz/reference-substances.txt",
-    sep = "\t",
-    check.names = FALSE,
-    colClasses = "character"
+  haz_countries <- read_delim(
+    "obs_accounts/haz/haz_countries.csv",
+    delim = ";",
+    show_col_types = FALSE
   )
-
-  prodcom_countries <- read_delim(
-      "obs_accounts/haz/prodcom_countries.csv",
-      delim = ";",
-      show_col_types = FALSE
-    ) %>%
-    select(geonum, country)
 
   # -------------------------------------------------------------------
   if (verbose) cat("Metadata loaded\n")
@@ -84,10 +80,9 @@ build_haz_obs_accounts <- function(
     load_local_figaro_main_aggregates
   )
 
-  main_aggregates_data <- main_aggregates_data_raw %>%
-    filter(industry != "TOTAL") %>%
-    pivot_wider(names_from = aggregate, values_from = value) %>%
-    select(country, industry, year, NVA)
+  prd_c20 <- main_aggregates_data_raw %>%
+    filter(industry == "C20", aggregate == "PRD") %>%
+    transmute(year = as.character(year), country, prd = value)
 
   if (verbose) cat("FIGARO data loaded\n")
 
@@ -107,53 +102,62 @@ build_haz_obs_accounts <- function(
     select(year, use_country, use_industry, resource_country, resource_industry, value)
 
   # -------------------------------------------------------------------
-  # PRODCOM data (Eurostat)
+  # Production of hazardous substances by country (tonnes)
 
-  prodcom_data <- load_prodcom_haz_source(years$year, use_temp_data, verbose)
+  haz_production <- build_haz_production(
+    prodcom = load_prodcom_haz_source(years$year, use_temp_data, verbose),
+    chmhaz = load_chmhaz_source(years$year, use_temp_data, verbose),
+    fertilizers = load_faostat_haz_source(years$year, use_temp_data, verbose),
+    prd_c20 = prd_c20,
+    countries = haz_countries
+  )
 
   # -------------------------------------------------------------------
+  # Use of hazardous substances by country & industry (tonnes)
 
-  # hazardous substances production by country (Tonnes)
-
-  haz_production <- prodcom_data %>%
-    filter(
-      product %in% haz_products$`PRODCOM Code`
-    ) %>%
-    group_by(year, country) %>%
-    summarise(
-      haz_production = round(sum(value / 1e3, na.rm = TRUE), digits = 1),
-      unit = "T",
-      .groups = "drop"
-    ) %>%
-    select(year, country, haz_production, unit)
-
-  # hazardous substances use by country & industry (Tonnes)
-
-  resource_c20_shares <- figaro_resource_c20 %>%
-    group_by(year, resource_country, resource_industry) %>%
-    mutate(
-      total_resource_c20 = sum(value, na.rm = TRUE),
-      share = value / total_resource_c20
-    ) %>%
+  # Sales : shares of each user in the intermediate uses of C20 products
+  sales_use <- figaro_resource_c20 %>%
+    mutate(year = as.character(year)) %>%
+    group_by(year, resource_country) %>%
+    mutate(share = value / sum(value, na.rm = TRUE)) %>%
     ungroup() %>%
-    select(year, use_country, use_industry, resource_country, share)
-
-  haz_use <- haz_production %>%
-    rename(resource_country = country) %>%
-    merge(resource_c20_shares) %>% # by year, resource_country
-    mutate(
-      haz_use = haz_production * share
-    ) %>%
-    group_by(year, use_country, use_industry) %>%
-    summarise(
-      haz_use = sum(haz_use, na.rm = TRUE), # sum over resource country
-      .groups = "drop"
-    ) %>%
-    rename(
+    inner_join(haz_production, by = c("year", "resource_country" = "country")) %>%
+    transmute(
+      year,
       country = use_country,
-      industry = use_industry
-    ) %>%
-    select(year, country, industry, haz_use)
+      industry = use_industry,
+      haz_use = sold * share,
+      estimated = haz_use * estimated_share
+    )
+
+  # Captive use : consumed by the producing industry
+  captive_use <- haz_production %>%
+    transmute(
+      year,
+      country,
+      industry = "C20",
+      haz_use = captive,
+      estimated = haz_use * estimated_share
+    )
+
+  haz_use <- bind_rows(sales_use, captive_use) %>%
+    group_by(year, country, industry) %>%
+    summarise(across(c(haz_use, estimated), ~ sum(.x, na.rm = TRUE)), .groups = "drop")
+
+  # Mass balance : every tonne produced is allocated to a user
+  balance <- haz_use %>%
+    group_by(year) %>%
+    summarise(use = sum(haz_use), .groups = "drop") %>%
+    inner_join(
+      haz_production %>%
+        group_by(year) %>%
+        summarise(production = sum(captive + sold), .groups = "drop"),
+      by = "year"
+    )
+  if (any(abs(balance$use / balance$production - 1) > 1e-6)) {
+    error_data <<- balance
+    stop("ERROR - Production not fully allocated to users (HAZ)")
+  }
 
   # HAZ accounts data for each FIGARO Country/Industry
 
@@ -168,14 +172,13 @@ build_haz_obs_accounts <- function(
     ) %>%
     mutate(
       value = round(haz_use, digits = 0),
-      flag = ""
+      flag = if_else(coalesce(estimated > 0.5 * haz_use, FALSE), "e", "")
     ) %>%
     select(year, country, industry, value, flag)
 
-  # Complete with similarity
+  # Years not covered by PRODCOM
   figaro_haz_accounts <- figaro_haz_accounts_raw %>%
     complete_series(min_value = 0) %>%
-    proxy_missing_value_by_similarity(., "HAZ", min_value = 0) %>%
     select(year, country, industry, value, flag)
 
   # Check

@@ -172,7 +172,7 @@ delimites par des points-virgules.
 | ECO | Agregats annuels FIGARO (Parquet). |
 | GEQ | Remunerations horaires ILOSTAT par sexe et secteur. |
 | GHG | Eurostat, extension EDGAR/AEA et OCDE. |
-| HAZ | Quantites et unites de production PRODCOM. |
+| HAZ | Productions totale (`ds-059359`) et vendue (`ds-059358`) PRODCOM, total UE officiel Eurostat `env_chmhaz`, production d'engrais FAOSTAT. |
 | IDR | Fichiers BTS de l'Insee et parts de remuneration ILOSTAT par decile. |
 | KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
 | MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse ; une source par serie pays x categorie. |
@@ -319,8 +319,41 @@ minerais metalliques et les mineraux non metalliques. Les coefficients (positifs
 ou nuls, sans constante) sont estimes a chaque calcul sur les pays-annees
 observes. Ces valeurs sont signalees `e`.
 
+Pour HAZ, le compte mesure l'utilisation de produits dangereux pour la sante ou
+l'environnement, en tonnes. La production de chaque pays FIGARO est estimee
+(`obs_accounts/haz/haz_production.R`), puis affectee a ses utilisateurs :
+
+1. Champ : codes PRODCOM dont la classe de danger sante ou environnement va de A
+   a E (`reference-substances.txt`) ; la classe `0` est exclue. Toutes les unites
+   de masse sont retenues (`KG`, `KG_N`, `KG_P2O5`...), sans conversion en masse
+   de produit, ce qui redonne le niveau de l'indicateur officiel.
+2. UE27 : production totale, usage captif compris. Les valeurs confidentielles
+   sont estimees produit par produit, en repartissant l'ecart entre le total UE et
+   la somme des pays publies selon le niveau publie le plus proche du pays, ses
+   ventes, ou a defaut sa part dans la production C20. Le total annuel est recale
+   sur `env_chmhaz` (`PRD`, `HAZ`).
+3. Royaume-Uni : ecart UE28 - UE27 jusqu'en 2019, puis modele cale sur les trois
+   dernieres annees observees. Albanie, Montenegro et Macedoine du Nord : valeurs
+   nationales publiees (nulles ou negligeables).
+4. Autres pays (dont Norvege, Serbie et Turquie, presque entierement
+   confidentielles) : intensites de l'UE27 appliquees a l'azote (ammoniac), a
+   l'azote hors uree (nitrates) et au P2O5 (phosphates) produits selon FAOSTAT, et
+   a la production C20 de FIGARO pour les autres produits. Cette derniere partie
+   est lissee sur cinq ans centres. `FIGW1` est le monde moins les pays FIGARO.
+   La methode par pays est dans `haz_countries.csv`.
+5. Affectation : l'usage captif (production totale moins production vendue) va a la
+   branche C20 du pays producteur ; les ventes sont reparties selon les achats
+   intermediaires de produits C20, domestiques et importes. La somme des comptes
+   est egale a la production mondiale (controle bloquant).
+
+Le flag `e` signale les comptes dont plus de la moitie des tonnes provient de
+productions estimees. Hors PRODCOM, les niveaux sont des ordres de grandeur : le
+modele applique aux pays de l'UE s'ecarte de 27 % en moyenne ponderee des valeurs
+PRODCOM, et l'evolution annuelle n'y est pas interpretable. L'ajout d'une annee
+revise les deux annees precedentes (lissage).
+
 L'imputation par similarite (`proxy_missing_value_by_similarity()`) rapporte les
-indicateurs d'intensite (GHG, HAZ, MAT, NRG, WAS, WAT) a la production des pays
+indicateurs d'intensite (GHG, MAT, NRG, WAS, WAT) a la production des pays
 donneurs, puis applique l'intensite a la production du pays a completer. Les
 taux et indices restent imputes en valeur. Lorsque les statistiques structurelles
 d'entreprises de l'OCDE ne permettent pas de choisir les pays donneurs, la
