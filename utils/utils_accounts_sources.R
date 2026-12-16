@@ -373,3 +373,37 @@ require_accounts_source_loaded <- function(
   if (nrow(data) == 0L) synthesis$status <- "NOK"
   synthesis
 }
+
+# =============================================================================
+# 8. Ember : production electrique annuelle par source (TWh), WAT et NRG
+# =============================================================================
+
+load_ember_generation_source <- function(
+  use_temp_data = TRUE,
+  allow_download = TRUE
+) {
+
+  read_accounts_source_cache(
+    file.path(download_dir, "ember_generation_yearly.csv"),
+    function() {
+      timeout_option <- options(timeout = max(600, getOption("timeout")))
+      on.exit(options(timeout_option))
+      data <- read.csv(
+        "https://files.ember-energy.org/public-downloads/generation/outputs/release_generation_yearly_global.csv",
+        check.names = FALSE
+      )
+      data.frame(
+        area = data[["Area"]],
+        iso3 = data[["ISO 3 code"]],
+        area_type = data[["Area type"]],
+        year = data[["Year"]],
+        source = data[["Electricity source"]],
+        generation_twh = data[["Generation (TWh)"]]
+      )
+    },
+    c("area", "iso3", "area_type", "year", "source", "generation_twh"),
+    use_temp_data,
+    allow_download,
+    numeric_columns = "generation_twh"
+  )
+}

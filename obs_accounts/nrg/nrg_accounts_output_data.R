@@ -99,6 +99,22 @@ check_nrg_obs_accounts_output_data <- function(
   }
   eurostat_check <- check_country_industry(eurostat_data)
 
+  # Comptes officiels hors Eurostat : toutes les branches du Royaume-Uni et du
+  # Canada (hors D35 pour le Canada). Ils ne couvrent pas forcement chaque annee.
+  ons_data <- load_source(load_ons_nrg_source)
+  ons_check <- check_country_industry(ons_data)
+  statcan_data <- load_source(load_statcan_nrg_source)
+  statcan_check <- tibble(year = years) %>%
+    mutate(status = if_else(year %in% statcan_data$year, "OK", "NOK"))
+
+  # Comptes GES : evolution annuelle des pays hors Eurostat.
+  ghg_data <- load_source(load_ghg_nrg_source)
+  ghg_check <- check_country_industry(ghg_data)
+
+  # Ember : evolution annuelle de D35 (une branche par pays).
+  ember_data <- load_source(load_ember_nrg_source)
+  ember_check <- check_country_industry(ember_data)
+
   # JRC (2015) : charge par le builder, qui s'arrete si la source est illisible.
   jrc_data <- load_source(load_jrc_nrg_source)
   jrc_check <- paste0(
@@ -110,10 +126,22 @@ check_nrg_obs_accounts_output_data <- function(
   figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
   synthesis <- eurostat_check %>%
     require_accounts_source_loaded(jrc_data) %>%
+    require_accounts_source_loaded(ons_data) %>%
+    require_accounts_source_loaded(statcan_data) %>%
+    require_accounts_sources(ghg_check) %>%
+    require_accounts_sources(ember_check) %>%
     require_accounts_sources(figaro$reports$figaro_main_aggregates)
 
   section_title("Eurostat env_ac_pefasu")
   print(eurostat_check)
+  section_title("ONS (Royaume-Uni)")
+  print(ons_check)
+  section_title("Statistique Canada")
+  print(statcan_check)
+  section_title("Comptes GES")
+  print(ghg_check)
+  section_title("Ember (D35)")
+  print(ember_check)
   section_title("JRC")
   cat(jrc_check, "\n")
   section_title("FIGARO main aggregates")
@@ -122,12 +150,20 @@ check_nrg_obs_accounts_output_data <- function(
   print(synthesis)
   invisible(list(
     eurostat = eurostat_check,
+    ons = ons_check,
+    statcan = statcan_check,
+    ghg = ghg_check,
+    ember = ember_check,
     jrc = jrc_check,
     figaro_main_aggregates = figaro$reports$figaro_main_aggregates,
     synthesis = synthesis,
     source_errors = c(
       Filter(Negate(is.null), list(
         eurostat = attr(eurostat_data, "source_error"),
+        ons = attr(ons_data, "source_error"),
+        statcan = attr(statcan_data, "source_error"),
+        ghg = attr(ghg_data, "source_error"),
+        ember = attr(ember_data, "source_error"),
         jrc = attr(jrc_data, "source_error")
       )),
       figaro$source_errors

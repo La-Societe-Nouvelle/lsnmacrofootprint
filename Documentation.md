@@ -176,7 +176,7 @@ delimites par des points-virgules.
 | IDR | Fichiers BTS de l'Insee et parts de remuneration ILOSTAT par decile. |
 | KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
 | MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse ; une source par serie pays x categorie. |
-| NRG | Comptes Eurostat (series ecartees : `nrg_excluded_eurostat_series()`) et donnees JRC de reference. |
+| NRG | Comptes Eurostat (series ecartees : `nrg_excluded_eurostat_series()`), comptes ONS (Royaume-Uni) et Statistique Canada, donnees JRC 2015, comptes GES et production electrique Ember pour les autres pays. |
 | SOC | Masses salariales URSSAF, dont le champ ESS. |
 | WAS | Production de dechets Eurostat et OCDE (une source par serie, Russie OCDE ecartee) ; extraction UNEP pour les industries extractives. |
 | WAT | Prelevements d'eau OCDE ; AQUASTAT (Banque mondiale) et production thermique Ember pour les pays absents de l'OCDE. |
@@ -241,14 +241,15 @@ compris). Les conditions qui arretent un builder sont controlees :
   (rapport `urssaf_fr_complete`) ;
 - KNW : taux de change par zone et par annee (`exchange_rates`), part BERD des
   frais de personnel lisible ;
-- NRG : source JRC lisible.
+- NRG : sources JRC, ONS et Statistique Canada lisibles, comptes GES et donnees
+  Ember presents pour chaque annee.
 GEQ controle les trois valeurs de remuneration par secteur. Pour KNW, la synthese
 mesure la disponibilite conjointe ANBERD x BERD (`research`) et CVT x STAN sur les
 memes cles `(year, country, industry)` (`training_stan`). Pour WAT, une cellule
 n'est couverte que si le pays-annee dispose de prelevements de distribution
 (section E OCDE ou usages municipaux AQUASTAT). Pour ART et SOC, la couverture
 etrangere reste structurellement complete puisque leurs comptes sont fixes a zero
-hors France. Le coefficient JRC de NRG n'est pas applique au resultat.
+hors France.
 
 Les chargeurs et les controles sont charges par `scripts/setup.R` pour les douze
 indicateurs. Les calculs de repartition, de trajectoire et d'imputation restent
@@ -282,6 +283,39 @@ avec l'evolution EDGAR seule, 3,2 a 3,4 % pour une reconduction ou une tendance)
 Le builder GHG observe couvre 2010-2025. Le chargeur OCDE
 reutilise le cache de production `oecd_aea_<debut>_<fin>.csv`, y compris pour un
 controle portant sur une partie de sa periode, ou l'ancien `DSD_AEA_GHG.csv`.
+
+Pour NRG, l'indicateur est le total R30 des comptes de flux d'energie (pertes de
+transformation et chaleur dissipee, hors energie utilisee comme matiere premiere).
+Les pays absents d'Eurostat sont traites dans cet ordre :
+1. Royaume-Uni : comptes ONS, meme cadre et meme indicateur, publies depuis 2018
+   (cache `ons_pefa_r30.csv`). Les annees anterieures prolongent 2018 par
+   l'evolution des GES de chaque branche (flag `e`).
+2. Canada : Statistique Canada, tableau 38-10-0096 (cache `statcan_38100096.csv`).
+   Un secteur commun a plusieurs branches est reparti au prorata de l'estimation
+   JRC (flag `e`). La chimie, confidentielle, est deduite du total. La production
+   d'electricite est ecartee, car la source compte les combustibles brules et non
+   les pertes : D35 vient du JRC.
+3. Autres pays : niveau 2015 recale sur Eurostat, puis evolution annuelle (flag `e`).
+   - Niveau : energie nette JRC FIGARO-E3, moins l'energie utilisee comme matiere
+     premiere, que R30 exclut (sauf D35, ou le JRC classe ainsi la chaleur
+     nucleaire). Un coefficient par branche (Eurostat / JRC sur les pays communs)
+     corrige les ecarts restants. H50 et H51 partent des comptes GES et non du JRC,
+     qui n'attribue pas navires et avions selon le principe de residence.
+   - Evolution : GES de la branche depuis 2015, bornee entre 1/5 et 5. D35 suit les
+     pertes de production electrique (Ember, rendements types par source), car le
+     nucleaire perd de la chaleur sans emettre.
+   - Hors d'Europe, le JRC place dans C21, C22, C31_32 et C33 de l'energie
+     industrielle sans branche connue : ces branches sont estimees par leur
+     intensite europeenne et l'ecart est reparti dans l'industrie, a total du pays
+     inchange.
+4. Montenegro et series Eurostat absentes ou ecartees : similarite, avec les seuls
+   comptes Eurostat comme donneurs.
+Les comptes GES observes doivent donc etre produits avant NRG, comme dans l'ordre
+par defaut de `update_obs_accounts()`. La structure par branche reste celle de 2015.
+Les totaux ne sont pas cales sur les bilans nationaux : teste sur l'Europe, ce calage
+est moins precis que l'evolution retenue (l'energie primaire inclut menages et
+matieres premieres).
+Le `FIGW1` du JRC inclut AL, ME, MK et RS (environ 1 % de son total).
 
 Pour KNW, WAS et WAT, la repartition d'une activite source entre branches
 FIGARO utilise `get_split_base()` (`utils/utils_figaro_data.R`) : la NVA si
