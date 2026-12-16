@@ -26,6 +26,13 @@ installation. Les packages CRAN incluent `readsdmx`, `Rilostat` et
 requis et installe depuis [son depot GitHub](https://github.com/cykbennie/fbi),
 avec `remotes` installe au besoin. Avec `FALSE`, cette dependance est ignoree.
 
+Les tendances utilisent aussi le modele de prevision Timestral-5M, qui tourne
+dans un environnement Python local (dossier `timestral/`, environ 1,3 Go, exclu
+de Git). Avec `install_missing_packages <- TRUE`, le setup l'installe; il faut
+[`uv`](https://docs.astral.sh/uv/) (`pip install uv`), Git et un acces internet.
+Pour s'en passer, regler `do_use_timestral <- FALSE` avant le setup. Voir
+[Timestral](Documentation.md#timestral).
+
 ## Premier calcul
 
 Preparer les dossiers et telecharger les fichiers FIGARO publics avant de
@@ -112,6 +119,10 @@ est fourni dans le depot. Les sources de donnees et ressources tierces gardent
 leurs conditions de reutilisation et leurs attributions propres.
 
 ## Credits / Sources
+
+Les tendances utilisent [Timestral-5M](https://huggingface.co/mistralai/Timestral-5M)
+(Mistral AI, licence Modified MIT), avec le package Python
+[`timestral`](https://github.com/mistralai/timestral).
 
 L'estimation des comptes GHG observes au-dela de la couverture d'Eurostat
 (`obs_accounts/ghg/extended-eurostat-ghg-accounts/ghg_accounts_extensions.R`)

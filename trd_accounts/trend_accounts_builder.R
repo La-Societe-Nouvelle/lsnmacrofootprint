@@ -22,7 +22,8 @@ build_trd_accounts <- function(
   verbose = FALSE,
   write_output = TRUE,
   do_clean_outliers = TRUE,
-  seed = 2026L
+  seed = 2026L,
+  use_timestral = do_use_timestral
 ) {
   if (verbose) print(paste0("Computing trend for indic ", toupper(indic_i)))
 
@@ -37,6 +38,10 @@ build_trd_accounts <- function(
 
   source("trd_accounts/utils_montecarlo_forecasts.R")
   source("trd_accounts/utils_regression_forecasts.R")
+  source("trd_accounts/utils_timestral_forecasts.R", encoding = "UTF-8")
+
+  # Charger Timestral avant les calculs : un environnement absent arrete ici.
+  if (use_timestral) get_timestral_module(verbose = verbose)
 
   # -------------------------------------------------------------------
   # Metadata
@@ -131,7 +136,8 @@ build_trd_accounts <- function(
         data = .x,
         trend_years = trend_years,
         constraint = metadata_indic,
-        verbose = verbose
+        verbose = verbose,
+        use_timestral = use_timestral
       )
     ) %>%
     mutate(
@@ -215,7 +221,8 @@ build_trd_accounts <- function(
 # ----------------------------------------------------------------------------------------------------
 #' Fonction pour projeter une série temporelle en combinant plusieurs modèles de prévision.
 #'
-#' Lance plusieurs prévisions Monte Carlo et des prévisions par régression,
+#' Lance plusieurs prévisions Monte Carlo, des prévisions par régression et, en
+#' option, une prévision Timestral,
 #' puis combine les modèles retenus selon leur performance historique.
 #' La combinaison finale utilise une pondération inverse à l’erreur et respecte
 #' les contraintes liées à l'indicateur (borne inférieure / borne supérieure).
@@ -224,6 +231,7 @@ build_trd_accounts <- function(
 #' @param trend_years Années futures à projeter.
 #' @param n_mc_simulations Nombre de simulations Monte Carlo à générer.
 #' @param constraint Contraintes liées à l'indicateur (bornes min/max).
+#' @param use_timestral Ajoute le modèle Timestral-5M aux modèles combinés.
 #'
 #' @return Vecteur des valeurs projetées.
 
@@ -232,7 +240,8 @@ compute_serie_forecast <- function(
   trend_years,
   n_mc_simulations = 2000,
   constraint,
-  verbose = FALSE
+  verbose = FALSE,
+  use_timestral = FALSE
 ) {
   if (verbose) message("Construction de la tendance pour ",unique(data$country)," - ",unique(data$industry))
   # --------------------------------------------------
@@ -241,19 +250,17 @@ compute_serie_forecast <- function(
   forecast_horizon <- length(trend_years)
 
   # --------------------------------------------------
-  # Case - constant serie
+  # Case - near-constant serie
 
-  is_constant_serie <- length(unique(data$value)) == 1
+  is_constant_serie <- is_near_constant_serie(data$value)
 
   if (is_constant_serie) {
-
-    if (verbose) print("Calcul des prévisions - Monte Carlo")
 
     return(tibble(
       year     = trend_years,
       country  = unique(data$country),
       industry = unique(data$industry),
-      value    = unique(data$value)
+      value    = stats::median(data$value)
     ))
   }
 
@@ -297,6 +304,21 @@ compute_serie_forecast <- function(
   )
 
   # --------------------------------------------------
+  # Run Timestral forecast (optional)
+
+  timestral_forecast <- NULL
+  if (use_timestral) {
+    if (verbose) print("Calcul des prévisions - Timestral")
+
+    timestral_forecast <- run_timestral_forecasts(
+      data = data,
+      forecast_horizon = forecast_horizon,
+      constraint = constraint,
+      verbose = verbose
+    )
+  }
+
+  # --------------------------------------------------
   # Final model combination
 
   if (verbose) print("Combinaison des prévisions")
@@ -305,7 +327,8 @@ compute_serie_forecast <- function(
     data = data,
     forecasts = c(
       mc_forecasts,
-      list(regression_forecasts)
+      list(regression_forecasts),
+      list(timestral_forecast)
     ),
     constraint = constraint
   )

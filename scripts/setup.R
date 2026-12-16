@@ -43,9 +43,14 @@ project_packages <- list(
   github = c(fbi = "cykbennie/fbi")
 )
 
-# Inclure FBI uniquement lorsque le nettoyage des valeurs atypiques est active.
-project_dependencies <- function(do_clean_outliers = TRUE) {
-  c(project_packages$cran, if (isTRUE(do_clean_outliers)) names(project_packages$github))
+# Inclure FBI si le nettoyage des valeurs atypiques est active, et reticulate
+# (pont vers Python) si Timestral est active.
+project_dependencies <- function(do_clean_outliers = TRUE, use_timestral = do_use_timestral) {
+  c(
+    project_packages$cran,
+    if (isTRUE(use_timestral)) "reticulate",
+    if (isTRUE(do_clean_outliers)) names(project_packages$github)
+  )
 }
 
 # Verifier la disponibilite des namespaces sans attacher les packages a la session.
@@ -69,7 +74,7 @@ install_project_dependencies <- function(do_clean_outliers = TRUE, repos = getOp
 
   # Installer d'abord les dependances CRAN, puis celles provenant de GitHub.
   missing <- missing_project_dependencies(do_clean_outliers)
-  missing_cran <- intersect(missing, project_packages$cran)
+  missing_cran <- setdiff(missing, names(project_packages$github))
   if (length(missing_cran) > 0L) {
     message("Installing CRAN dependencies: ", paste(missing_cran, collapse = ", "))
     install.packages(missing_cran, repos = repos)
@@ -112,7 +117,23 @@ if (length(missing_packages) > 0) {
   }
 }
 
-# Attacher les packages CRAN utilises par les scripts. FBI reste appele via fbi::.
+# Timestral s'execute dans un environnement Python propre au projet (timestral_dir).
+# Meme regle que les packages : installation automatique ou arret avec la marche a suivre.
+source_project_file("utils/utils_timestral_environment.R")
+if (isTRUE(do_use_timestral) && !timestral_is_installed()) {
+  if (isTRUE(install_missing_packages)) {
+    install_timestral()
+  } else {
+    stop(
+      "Missing Timestral Python environment: ", timestral_python_path(),
+      ". In config/config.R, set install_missing_packages <- TRUE to install it (about 1 GB), ",
+      "or do_use_timestral <- FALSE to do without it, then source scripts/setup.R again."
+    )
+  }
+}
+
+# Attacher les packages CRAN utilises par les scripts. FBI et reticulate restent
+# appeles via fbi:: et reticulate::.
 invisible(lapply(required_packages, function(package) {
   suppressPackageStartupMessages(
     library(package, character.only = TRUE)
@@ -141,6 +162,7 @@ source_project_file("utils/utils_accounts_sources.R")
 # Charger les modeles de prevision avant le builder qui les utilise.
 source_project_file("trd_accounts/utils_montecarlo_forecasts.R")
 source_project_file("trd_accounts/utils_regression_forecasts.R")
+source_project_file("trd_accounts/utils_timestral_forecasts.R")
 source_project_file("trd_accounts/trend_accounts_builder.R")
 
 # --- Comptes observes et controles de disponibilite des sources ----------------

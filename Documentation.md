@@ -20,8 +20,10 @@ source("scripts/setup.R", encoding = "UTF-8")
 1. lit `config/config.R`;
 2. verifie les packages R necessaires;
 3. installe les packages manquants si `install_missing_packages <- TRUE`;
-4. charge les packages;
-5. source les fonctions du projet.
+4. verifie l'environnement Python de Timestral si `do_use_timestral <- TRUE`, et
+   l'installe selon la meme regle;
+5. charge les packages;
+6. source les fonctions du projet.
 
 `scripts/setup.R` regroupe le registre des dependances, leur verification et
 les fonctions d'installation.
@@ -30,6 +32,9 @@ Les packages CRAN incluent `readsdmx`, `Rilostat` et `rvest`. Avec
 [`cykbennie/fbi`](https://github.com/cykbennie/fbi) via `remotes`, ajoute si
 necessaire. Avec `FALSE`, `fbi` n'est ni installe ni exige. Le setup attache les
 packages CRAN; les appels a `fbi` utilisent explicitement son namespace.
+Avec `do_use_timestral <- TRUE`, le package `reticulate` et l'environnement
+Python decrit dans [Timestral](#timestral) sont aussi requis. Avec `FALSE`, ils
+ne sont ni installes ni exiges.
 
 Regler `config/config.R` avant de charger le setup, qui relit ce fichier.
 Une affectation dans la console avant le setup ne remplace donc pas la
@@ -67,6 +72,8 @@ Les parametres modifiables sont centralises dans `config/config.R`.
 | `install_missing_packages` | Si `TRUE`, installe les packages R manquants. |
 | `write_output` | Ecrit les CSV de resultats locaux (defaut: `TRUE`), sans export en base. |
 | `do_clean_outliers` | Active le nettoyage des outliers dans les tendances. |
+| `do_use_timestral` | Ajoute le modele Timestral-5M aux tendances (defaut: `TRUE`), voir [Timestral](#timestral). |
+| `timestral_dir` | Dossier de l'environnement Python de Timestral (defaut: `timestral`, a la racine du projet). |
 | `random_seed` | Graine des simulations Monte Carlo des tendances, appliquee au debut de chaque indicateur (`NULL` : pas de graine). |
 | `verbose` | Active les logs de progression. |
 
@@ -88,6 +95,7 @@ Les parametres modifiables sont centralises dans `config/config.R`.
 | `data_raw/` | Sources brutes telechargees (dont les taux de change OCDE). |
 | `data_temp/` | Cache local, dont l'inverse de Leontief. |
 | `data_output/` | Fichiers CSV produits. |
+| `timestral/` | Environnement Python de Timestral, cree par `install_timestral()` et exclu de Git. |
 
 Tous les chemins sourcees dans les scripts sont en minuscules.
 
@@ -350,12 +358,56 @@ accounts_trd_<indic>.csv
 ```
 
 Les projections utilisent les helpers dans `trd_accounts/`, notamment les
-simulations Monte Carlo, regressions et fallbacks de croissance.
+simulations Monte Carlo, regressions, Timestral et fallbacks de croissance.
 Les modeles retenus sont combines avec des poids inverses a leur erreur. Cette
 erreur compare l'historique a une retropolation depuis la derniere observation,
 selon l'ecart en annees. Le taux de croissance annuel moyen est calcule sur
 l'ecart en annees, y compris pour les series biennales (WAS). La graine
 `random_seed` rend les tirages Monte Carlo reproductibles.
+
+Une serie quasi constante n'est pas projetee par les modeles: sa mediane est
+reconduite.
+
+### Timestral
+
+[Timestral-5M](https://huggingface.co/mistralai/Timestral-5M) (Mistral AI,
+licence Modified MIT) est un modele de prevision de series temporelles ecrit en
+Python. Avec `do_use_timestral <- TRUE`, sa prevision mediane est calculee pour
+chaque serie. Elle est deterministe.
+
+C'est un modele candidat parmi les autres: elle est retenue ou ecartee selon son
+ecart au taux de croissance historique, puis combinee avec un poids inverse a
+son erreur. Elle ne remplace jamais la combinaison. Lorsque les observations sont
+espacees de plus d'un an (WAS), la prevision suit ce pas et les annees
+intermediaires sont interpolees.
+
+**Installation.** Le modele tourne dans un environnement Python 3.12 propre au
+projet, dans `timestral/` (environ 1,3 Go). Le setup le cree si
+`install_missing_packages <- TRUE`; sinon il s'arrete en indiquant la marche a
+suivre. Prerequis: `uv` (`pip install uv`), Git et un acces internet. Les poids du
+modele sont telecharges depuis Hugging Face a la premiere prevision, puis
+conserves dans le cache de l'utilisateur.
+
+```r
+install_timestral()               # installer l'environnement
+install_timestral(update = TRUE)  # le recreer
+```
+
+Les versions de torch, du package `timestral` et du modele sont figees. En cas de
+changement, modifier `trd_accounts/requirements-timestral.txt` et les constantes
+`TIMESTRAL_*` de `trd_accounts/utils_timestral_forecasts.R`, puis recreer
+l'environnement.
+
+Si Timestral ne se charge pas, le calcul des tendances s'arrete: une bascule
+silencieuse changerait les resultats d'un poste a l'autre. Si la prevision d'une
+seule serie echoue, un avertissement est emis et les autres modeles sont utilises.
+
+| Fichier | Contenu |
+| --- | --- |
+| `utils/utils_timestral_environment.R` | Installation et chemin de l'environnement Python. |
+| `trd_accounts/utils_timestral_forecasts.R` | Chargement du modele et prevision d'une serie. |
+| `trd_accounts/timestral_forecast.py` | Appel du modele en Python. |
+| `trd_accounts/requirements-timestral.txt` | Versions figees des dependances Python. |
 
 ## Comptes cibles
 
@@ -479,6 +531,10 @@ exister et correspondent aux dernieres sorties enregistrees.
 `do_clean_outliers` est transmis uniquement aux tendances. Avec `FALSE`, le
 nettoyage FBI est ignore. Regler aussi cette option dans `config/config.R`
 avant le setup pour ne pas exiger la dependance `fbi`.
+
+`use_timestral` est aussi propre aux tendances. Par defaut, il reprend
+`do_use_timestral`; `update_trd_accounts(use_timestral = FALSE)` calcule les
+tendances sans Timestral.
 
 `update_disaggregated_footprints()` transmet `write_output` a la compilation
 finale, qui retourne la table et n'ecrit `nace_a732_fpt.csv` que si l'option est
@@ -618,7 +674,7 @@ propres aux modeles; le traitement conserve notamment une annee de prix 2022.
 | Setup | `source("scripts/setup.R")` |
 | Configuration | `config/config.R` |
 | Observations | `build_<indic>_obs_accounts()` |
-| Tendances | `build_trd_accounts()` |
+| Tendances | `build_trd_accounts()`, `install_timestral()` |
 | Cibles | `build_<indic>_tgt_accounts()` |
 | Orchestration | `update_obs_accounts()`, `update_trd_accounts()`, `update_tgt_accounts()` |
 | Footprints | `build_footprints()` |

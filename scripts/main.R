@@ -55,6 +55,7 @@ update_trd_accounts(
   write_output = write_output,
   do_clean_outliers = do_clean_outliers,
   seed = random_seed,
+  use_timestral = do_use_timestral,
   verbose = verbose
 )
 

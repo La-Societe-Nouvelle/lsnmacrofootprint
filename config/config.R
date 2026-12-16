@@ -30,4 +30,9 @@ do_clean_outliers <- TRUE
 # Seed of the Monte Carlo trend simulations (reproducible trends).
 # Applied at the start of each indicator; NULL keeps the current random state.
 random_seed <- 2026L
+# Timestral-5M (Mistral AI) as an additional trend model, next to Monte Carlo and
+# regressions. Requires the Python environment installed by the setup.
+do_use_timestral <- TRUE
+# Folder of this Python environment (about 1 GB, excluded from Git).
+timestral_dir <- "timestral"
 verbose <- TRUE

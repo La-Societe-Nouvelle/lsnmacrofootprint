@@ -14,6 +14,9 @@ data_figaro/*
 disaggregation/data_temp/*
 .positai
 
+# Environnement Python de Timestral (install_timestral())
+/timestral/
+
 .env
 .Renviron
 *.log

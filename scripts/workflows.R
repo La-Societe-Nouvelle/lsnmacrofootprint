@@ -54,7 +54,8 @@ update_trd_accounts <- function(
   write_output      = TRUE,
   verbose           = FALSE,
   do_clean_outliers = TRUE,
-  seed              = 2026L
+  seed              = 2026L,
+  use_timestral     = do_use_timestral
 ) {
   # --------------------------------------------------
   # Source script
@@ -76,6 +77,7 @@ update_trd_accounts <- function(
       write_output = write_output,
       do_clean_outliers = do_clean_outliers,
       seed = seed,
+      use_timestral = use_timestral,
       verbose = verbose
     )
 
