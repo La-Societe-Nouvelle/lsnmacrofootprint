@@ -17,6 +17,9 @@
 # Return A modified version of `raw_vector` with missing values estimated.
 # @param n_workers Nombre de processus en mode parallele (par defaut, option
 #   similarity_proxy_workers, sinon nombre de coeurs - 1).
+# @param default_value Valeur par defaut d'une cellule dont la base (production
+#   ou NVA) est nulle, ou sans pays donneur (0 pour les intensites).
+#   min_value et max_value restent des bornes.
 # Used get_proxy_values_by_similarity
 
 proxy_missing_value_by_similarity = function(
@@ -27,6 +30,7 @@ proxy_missing_value_by_similarity = function(
   proxy = "VAFC",
   min_value = -Inf,
   max_value = Inf,
+  default_value = 0,
   verbose = TRUE,
   n_workers = getOption("similarity_proxy_workers", max(1, detectCores() - 1))
 ) {
@@ -237,7 +241,8 @@ proxy_missing_value_by_similarity = function(
       structure_distance_data = structure_distance_data,
       figaro_main_aggregates_data = figaro_main_aggregates_data,
       min_value = min_value,
-      max_value = max_value
+      max_value = max_value,
+      default_value = default_value
     )
   }
 
@@ -306,6 +311,17 @@ proxy_missing_value_by_similarity = function(
     stop(paste0("ERROR PROXY ", i, " - ", raw_vector$country[i], " ", raw_vector$industry[i]))
   }
 
+  # cells without donor: default value, reported
+  no_donor <- results$index[results$no_donor]
+  if (length(no_donor) > 0) {
+    warning(
+      indic_i, " - no donor country, default value (", default_value, ") for ",
+      length(no_donor), " cell(s): ",
+      paste(unique(paste(raw_vector$country[no_donor], raw_vector$industry[no_donor])), collapse = ", "),
+      call. = FALSE
+    )
+  }
+
   # assign results to complete dataframe
   raw_vector$value[results$index] <- results$value
   raw_vector$flag[results$index]  <- "e"
@@ -328,7 +344,8 @@ proxy_missing_value_by_similarity = function(
 #   - Valeur de chaque annee : moyenne ponderee des valeurs (ou intensites) des
 #     pays du panel la meme annee.
 #   - Intensites rapportees a la production (PRD), taux et indices tels quels.
-# Retourne un data.frame index, value.
+#   - Base nulle : default_value. Sans donneur : default_value, signale (no_donor).
+# Retourne un data.frame index, value, no_donor.
 
 get_proxy_values_by_similarity = function(
   raw_vector,
@@ -340,7 +357,8 @@ get_proxy_values_by_similarity = function(
   structure_distance_data = NULL,
   num_proxy = 5,
   min_value = -Inf,
-  max_value = Inf
+  max_value = Inf,
+  default_value = 0
 ) {
   # --------------------------------------------------
 
@@ -448,18 +466,20 @@ get_proxy_values_by_similarity = function(
   }
 
   similar_countries <- NULL
+  no_donor <- rep(FALSE, length(indexes))
 
   # --------------------------------------------------
   # Values by missing cell (year)
 
-  values <- vapply(indexes, function(index) {
+  values <- vapply(seq_along(indexes), function(k) {
+    index <- indexes[k]
     year_i <- raw_vector$year[index]
     base_value <- unname(series_base[as.character(year_i)])
 
     if (length(base_value) != 1 || is.na(base_value)) return(NA_real_)
 
     # No production (intensities) or no value added (rates, indexes)
-    if (base_value == 0) return(0)
+    if (base_value == 0) return(default_value)
 
     if (is.null(similar_countries)) similar_countries <<- get_panel()
 
@@ -476,7 +496,10 @@ get_proxy_values_by_similarity = function(
     # cette annee-la. Si aucun donneur n'en a, moyenne sur la periode.
     if (is.na(proxy_value)) proxy_value <- weighted_mean(donor_values, panel)
 
-    if (is.na(proxy_value)) proxy_value <- if (is.finite(min_value)) min_value else 0
+    if (is.na(proxy_value)) {
+      no_donor[k] <<- TRUE
+      proxy_value <- default_value
+    }
 
     value <- if (type == "intensity") proxy_value * base_value else proxy_value
     pmin(pmax(value, min_value), max_value)
@@ -484,7 +507,8 @@ get_proxy_values_by_similarity = function(
 
   data.frame(
     index = indexes,
-    value = values
+    value = values,
+    no_donor = no_donor
   )
 }
 

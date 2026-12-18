@@ -405,9 +405,13 @@ Les pays donneurs (5 au plus) sont choisis une fois par serie pays x branche,
 parmi les pays dont la serie est complete (`complete_series()` est applique
 avant). Chaque annee manquante recoit la moyenne ponderee des valeurs (ou
 intensites) des donneurs la meme annee ; pour une intensite, si aucun donneur
-n'a de production cette annee, la moyenne sur l'ensemble de la periode. Une
-production (ou VA) nulle du pays a completer donne une valeur nulle. Le nombre
-de processus paralleles se regle par l'option `similarity_proxy_workers`.
+n'a de production cette annee, la moyenne sur l'ensemble de la periode. Une base
+nulle du pays a completer (production pour les intensites, VA nette sinon) donne
+la valeur par defaut de l'indicateur (`default_value` : 1 pour IDR, 0 pour les
+autres), comme une cellule sans aucun pays donneur ; ce dernier cas est signale
+par un avertissement. `min_value` et `max_value` restent des
+bornes. Le nombre de processus paralleles se regle par l'option
+`similarity_proxy_workers`.
 
 ## Comptes tendanciels
 

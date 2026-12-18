@@ -259,7 +259,7 @@ build_knw_obs_accounts <- function(
       by = c("year", "country", "industry")
     ) %>%
     complete_series(min_value = 0, max_value = 100) %>%
-    proxy_missing_value_by_similarity(., "KNW", min_value = 0, max_value = 100) %>%
+    proxy_missing_value_by_similarity(., "KNW", min_value = 0, max_value = 100, default_value = 0) %>%
     rename(
       research_value = value,
       research_flag = flag
@@ -301,7 +301,7 @@ build_knw_obs_accounts <- function(
       by = c("year", "country", "industry")
     ) %>%
     complete_series(min_value = 0, max_value = 100, verbose = verbose) %>%
-    proxy_missing_value_by_similarity(., "KNW", min_value = 0, max_value = 100) %>%
+    proxy_missing_value_by_similarity(., "KNW", min_value = 0, max_value = 100, default_value = 0) %>%
     rename(
       training_value = value,
       training_flag = flag

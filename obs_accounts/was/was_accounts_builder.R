@@ -261,7 +261,7 @@ build_was_obs_accounts <- function(
       flag = if_else(use_extraction, "e", flag)
     ) %>%
     select(year, country, industry, value, flag) %>%
-    proxy_missing_value_by_similarity(., "WAS", min_value = 0) %>%
+    proxy_missing_value_by_similarity(., "WAS", min_value = 0, default_value = 0) %>%
     select(year, country, industry, value, flag)
 
   # Check

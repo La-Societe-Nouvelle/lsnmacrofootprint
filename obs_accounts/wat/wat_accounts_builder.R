@@ -290,7 +290,7 @@ build_wat_obs_accounts <- function(
   # Complete with similarity
   figaro_wat_accounts <- figaro_wat_accounts_raw %>%
     complete_series(min_value = 0) %>%
-    proxy_missing_value_by_similarity(., "WAT", min_value = 0) %>%
+    proxy_missing_value_by_similarity(., "WAT", min_value = 0, default_value = 0) %>%
     select(year, country, industry, value, flag)
 
   # Check

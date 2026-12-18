@@ -173,7 +173,7 @@ build_nrg_obs_accounts <- function(
   figaro_nrg_accounts <- figaro_nrg_accounts_raw %>%
     anti_join(external_nrg_accounts, by = c("year", "country", "industry")) %>%
     complete_series(min_value = 0) %>%
-    proxy_missing_value_by_similarity(., "NRG", min_value = 0) %>%
+    proxy_missing_value_by_similarity(., "NRG", min_value = 0, default_value = 0) %>%
     bind_rows(external_nrg_accounts) %>%
     select(year, country, industry, value, flag)
 

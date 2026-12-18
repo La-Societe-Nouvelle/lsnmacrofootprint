@@ -224,7 +224,7 @@ build_idr_obs_accounts <- function(
   # Complete with similarity
   figaro_idr_accounts <- figaro_idr_accounts_raw %>%
     complete_series(min_value = 1) %>%
-    proxy_missing_value_by_similarity(., "IDR", min_value = 1) %>%
+    proxy_missing_value_by_similarity(., "IDR", min_value = 1, default_value = 1) %>%
     select(year, country, industry, value, flag)
 
   # Check

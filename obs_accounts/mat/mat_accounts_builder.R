@@ -138,7 +138,7 @@ build_mat_obs_accounts <- function(
   # Complete with similarity
   figaro_mat_accounts <- figaro_mat_accounts_raw %>%
     complete_series(min_value = 0) %>%
-    proxy_missing_value_by_similarity(., "MAT", min_value = 0) %>%
+    proxy_missing_value_by_similarity(., "MAT", min_value = 0, default_value = 0) %>%
     select(year, country, industry, value, flag)
 
   # Check
