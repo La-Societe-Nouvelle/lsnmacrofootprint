@@ -730,13 +730,18 @@ la meme facon pour toutes les branches, comme dans les comptes d'une entreprise 
   capital fixe, marchandises), par euro de chiffre d'affaires (production +
   marchandises ; egal a la production sans marchandises).
 
-Avec `MER` les achats de marchandises et `MER_UC` leur empreinte (moyenne des
-`PRD_UC` des fournisseurs, ponderee par les achats) :
+Avec `MER` les achats de marchandises, `MER_UC` leur empreinte (moyenne des
+`PRD_UC` des fournisseurs, ponderee par les achats) et `D` les impacts directs de
+la branche :
 
 ```text
 IC_UC  = (IC_UC x IC + MER_UC x MER) / (IC + MER)
-PRD_UC = (IC_UC x IC + MER_UC x MER + CFC_UC x CFC + NVA_UC x NVA) / (PRD + MER)
+PRD_UC = (IC_UC x IC + MER_UC x MER + CFC_UC x CFC + D) / (PRD + MER)
+GVA_UC = (CFC_UC x CFC + D) / GVA
 ```
+
+Les impacts directs entrent tels quels dans `PRD_UC` et `GVA` (`NVA_UC x NVA = D`
+si la NVA est positive), et restent donc comptes pour une branche a NVA negative.
 
 Un fournisseur qui revend lui-meme des marchandises les inclut dans son `PRD_UC`.
 Le systeme est resolu sur toutes les branches par une inverse de type Leontief :
@@ -749,11 +754,28 @@ principale, car FIGARO les compte deja comme ventes du producteur a l'utilisateu
 les empreintes `_MC` ne changent pas. Les montants sont lus dans
 `figaro_merchandise_purchases_<annee>.parquet` (aujourd'hui, seul le commerce, G45,
 G46 et G47, y a des achats ; sa production FIGARO est sa marge). Sans ce fichier,
-la matrice des marchandises est nulle et les `_UC` sont calculees sans elles. Le
-`TOTAL` est la moyenne de chaque agregat ponderee par son montant (chiffre
-d'affaires pour `PRD_UC`, consommations intermediaires + marchandises pour `IC_UC`).
+la matrice des marchandises est nulle et les `_UC` sont calculees sans elles.
 Hors Eurostat, les montants de marchandises sont estimes par un ratio moyen :
 niveaux indicatifs.
+
+Montants, valeurs non definies et `TOTAL` :
+
+- chaque empreinte se rapporte au montant utilise dans le calcul : production,
+  consommations intermediaires, CFC, puis NVA et VA brute recalculees et bornees
+  a 0 ; chiffre d'affaires (production + marchandises) pour `PRD_UC`,
+  consommations intermediaires + marchandises pour `IC_UC` ;
+- une empreinte est non definie (`NA`, flag `z`) si ce montant est nul. Pour les
+  taux et les indices, l'empreinte de la VA brute est aussi non definie si la NVA
+  est negative : la CFC depasse alors la VA brute et la part n'a pas de sens ;
+- le `TOTAL` d'un pays est la moyenne des branches ponderee par ces memes montants
+  (les branches non definies ont un poids nul) ; il est non defini si aucune
+  branche n'a de montant positif ;
+- les valeurs sont arrondies en dernier (`defaultprecision`) : le `TOTAL` et les
+  flags sont calcules sur les valeurs exactes. Une valeur positive arrondie a 0
+  porte le flag `n`.
+
+Flags des footprints, par priorite : `z` (non defini), `f` (series tendancielles
+et cibles), `p` (annees provisoires), `n` (positif arrondi a 0), vide sinon.
 
 Pour calculer et enregistrer les series observees, tendancielles et cibles
 disponibles d'un indicateur:
@@ -790,7 +812,7 @@ Colonnes principales des footprints:
 | `aggregate` | Agregat economique. |
 | `value` | Valeur de footprint. |
 | `unit` | Unite definie dans `metadata/metadata_indics.csv`. |
-| `flag` | Flag de qualite. |
+| `flag` | Flag de qualite (`z`, `f`, `p`, `n`, voir plus haut). |
 | `lastupdate` | Date de production. |
 | `indic` | Indicateur conserve en fin de tableau par le builder, absent des CSV. |
 

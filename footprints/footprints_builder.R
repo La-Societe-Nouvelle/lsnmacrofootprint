@@ -194,8 +194,9 @@ build_footprints <- function(
     gva <- x - ic
     gva[gva < 0] <- 0
 
-    # Net value added
-    nva <- x - ic - cfc
+    # Net value added (before and after bounding at 0)
+    nva_raw <- x - ic - cfc
+    nva <- nva_raw
     nva[nva < 0] <- 0
 
     # --------------------------------------------------------------------
@@ -370,8 +371,9 @@ build_footprints <- function(
       TRUE    ~ 0
     )
 
+    # Direct impacts are kept when the NVA is negative (bounded at 0)
     gva_mc_fpt  <- case_when(
-      gva > 0 ~ (nva_mc_fpt * nva + cfc_mc_fpt * cfc) / gva,
+      gva > 0 ~ (direct_impacts_nva_mc + cfc_mc_fpt * cfc) / gva,
       TRUE    ~ 0
     )
 
@@ -420,7 +422,7 @@ build_footprints <- function(
     )
 
     gva_uc_fpt  <- case_when(
-      gva > 0 ~ (nva_uc_fpt * nva + cfc_uc_fpt * cfc) / gva,
+      gva > 0 ~ (direct_impacts_nva_uc + cfc_uc_fpt * cfc) / gva,
       TRUE    ~ 0
     )
 
@@ -428,7 +430,7 @@ build_footprints <- function(
     # prd footprint
 
     prd_uc_fpt  <- case_when(
-      x > 0 ~ (ic_uc_fpt * ic + cfc_uc_fpt * cfc + nva_uc_fpt * nva) / x,
+      x > 0 ~ (ic_uc_fpt * ic + cfc_uc_fpt * cfc + direct_impacts_nva_uc) / x,
       TRUE    ~ 0
     )
 
@@ -453,83 +455,71 @@ build_footprints <- function(
     # --------------------------------------------------------------------
     # Binding
 
-    macro_fpt_raw <- data.frame(
+    # Each footprint is weighted by the amount it relates to, as computed above.
+    footprints <- list(
+      PRD_MC = list(value = prd_mc_fpt, amount = x),
+      IC_MC  = list(value = ic_mc_fpt,  amount = ic),
+      CFC_MC = list(value = cfc_mc_fpt, amount = cfc),
+      NVA_MC = list(value = nva_mc_fpt, amount = nva),
+      GVA_MC = list(value = gva_mc_fpt, amount = gva),
+      PRD_UC = list(value = prd_uc_fpt, amount = turnover),
+      IC_UC  = list(value = ic_uc_fpt,  amount = ic + mer),
+      CFC_UC = list(value = cfc_uc_fpt, amount = cfc),
+      NVA_UC = list(value = nva_uc_fpt, amount = nva),
+      GVA_UC = list(value = gva_uc_fpt, amount = gva)
+    )
+
+    # A footprint is undefined (NA) when its amount is zero. For rates and
+    # indexes, the GVA footprint is also undefined when the NVA is negative:
+    # the CFC then exceeds the GVA and the share has no meaning.
+    gva_split_invalid <- metadata_indic$type %in% c("rate", "index") & nva_raw < 0
+
+    macro_fpt_raw <- bind_rows(lapply(names(footprints), function(aggregate_i) {
+      value  <- as.numeric(footprints[[aggregate_i]]$value)
+      amount <- as.numeric(footprints[[aggregate_i]]$amount)
+      defined <- amount > 0 & is.finite(value)
+      if (grepl("^GVA_", aggregate_i)) defined <- defined & !gva_split_invalid
+      tibble(
+        id        = rownames(z),
+        aggregate = aggregate_i,
+        value     = if_else(defined, value, NA_real_),
+        amount    = if_else(defined, amount, 0)
+      )
+    })) %>%
+      mutate(
         serie_id = serie_id,
         indic    = indic_i,
         year     = year_i,
-        id       = rownames(z),
-        # Macro-coherent footprints
-        PRD_MC   = as.numeric(prd_mc_fpt),
-        IC_MC    = as.numeric(ic_mc_fpt),
-        CFC_MC   = as.numeric(cfc_mc_fpt),
-        NVA_MC   = as.numeric(nva_mc_fpt),
-        GVA_MC   = as.numeric(gva_mc_fpt),
-        # Unit-coherent footprints
-        PRD_UC   = as.numeric(prd_uc_fpt),
-        IC_UC    = as.numeric(ic_uc_fpt),
-        CFC_UC   = as.numeric(cfc_uc_fpt),
-        NVA_UC   = as.numeric(nva_uc_fpt),
-        GVA_UC   = as.numeric(gva_uc_fpt)
-      ) %>%
-      pivot_longer(
-        -c(serie_id, indic, year, id),
-        names_to = "aggregate"
-      ) %>%
-      merge(metadata_indics) %>%
-      mutate(
-        value = case_when(
-          value %in% c("NA", "NaN", "Inf") ~ 0,
-          TRUE ~ round(value, digits = defaultprecision)
-        ),
-        country = sub("_.*$", "", id),
+        country  = sub("_.*$", "", id),
         industry = sub("^[^_]*_", "", id)
-      ) %>%
-      select(serie_id, indic, country, industry, year, aggregate, value)
+      )
 
     # --------------------------------------------------------------------
     # Footprint for all activities (TOTAL)
-    # PRD_UC and IC_UC are weighted including merchandise purchases.
+    # Weighted average of the branch footprints, with the same amounts as
+    # above; undefined when no branch has a positive amount.
 
     macro_total_fpt <- macro_fpt_raw %>%
-      mutate(
-        aggregate_base = sub("_(MC|UC)$", "", aggregate)
-      ) %>%
-      merge(
-        main_aggregates,
-        by.x = c("year", "country", "industry", "aggregate_base"),
-        by.y = c("year", "country", "industry", "aggregate")
-      ) %>%
-      mutate(
-        amount = amount + if_else(aggregate %in% c("PRD_UC", "IC_UC"), mer[id], 0)
-      ) %>%
       group_by(serie_id, indic, country, year, aggregate) %>%
-      reframe(
-        total = ifelse(sum(amount) > 0, sum(value * amount) / sum(amount), 0),
+      summarise(
+        value = if (sum(amount) > 0) sum(value * amount, na.rm = TRUE) / sum(amount) else NA_real_,
         .groups = "drop"
       ) %>%
-      mutate(
-        value = total,
-        industry = "TOTAL"
-      ) %>%
-      select(serie_id, indic, country, industry, year, aggregate, value)
+      mutate(industry = "TOTAL")
 
     # --------------------------------------------------------------------
     # Formatting
+    # Values are rounded last: the flags and totals use the exact values.
 
     macro_fpt <- macro_fpt_raw %>%
-      rbind(macro_total_fpt) %>%
+      select(serie_id, indic, country, industry, year, aggregate, value) %>%
+      bind_rows(macro_total_fpt) %>%
       merge(metadata_indics) %>%
       mutate(
-        serie_id   = serie_id,
         flag = case_when(
-          # -------------------------
-          # zéro “réel”
-          value == 0 ~ "0",
-          # > 0 mais arrondi à 0
-          value > 0 & round(value, defaultprecision) == 0 ~ "0n",
-          # autres cas
+          is.na(value) ~ "z",                                       # undefined
+          value > 0 & round(value, defaultprecision) == 0 ~ "n",    # positive, rounded to 0
           TRUE ~ ""
-          # -------------------------
         ),
         value = round(value, digits = defaultprecision),
         lastupdate = Sys.Date()

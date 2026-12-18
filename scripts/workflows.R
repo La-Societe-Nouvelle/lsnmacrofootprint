@@ -174,9 +174,10 @@ update_footprints <- function(
     footprints_data <- macro_fpt_raw %>%
       mutate(
         flag       = case_when(
+          flag == "z" ~ "z",                                             # undefined value (NA)
           grepl("(_trd|_tgt)$", serie_id) ~ "f",                         # forecasted data
           as.character(year) %in% as.character(provisional_years) ~ "p", # provisional observed data
-          TRUE ~ ""
+          TRUE ~ flag                                                    # "n": positive, rounded to 0
         ),
         lastupdate = Sys.Date(),
         indic      = str_sub(serie_id, 1, 3),
