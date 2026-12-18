@@ -65,11 +65,8 @@ check_idr_obs_accounts_output_data <- function(
 
   bts <- coverage(bts_data, scope = "fr_industry", units = unique(industries$branch))
   ilostat_data <- load_source("ilostat", load_ilostat_idr_source)
-  ilostat_years <- character()
 
   if (nrow(ilostat_data) > 0L) {
-    ilostat_years <- unique(as.character(ilostat_data$year))
-
     # Indice du builder : (D9 + D10) / (D1 + D2), fini et strictement positif.
     ilostat_data <- ilostat_data %>%
       filter(!is.na(value)) %>%
@@ -88,21 +85,21 @@ check_idr_obs_accounts_output_data <- function(
       select(year, country)
   }
 
-  # Le builder normalise chaque pays par l'indice francais de l'annee :
-  # sans indice FR valide, la source n'est pas exploitable.
-  ilostat <- coverage(ilostat_data, scope = "country") %>%
-    mutate(status = if_else(status == "OK" & available_data_fr == 100, "OK", "NOK"))
+  # ILOSTAT : repli pour les pays hors OCDE, recale sur l'OCDE (non bloquant).
+  ilostat <- coverage(ilostat_data, scope = "country")
 
-  # Une annee ILOSTAT publiee sans indice FR valide arrete le builder pour
-  # toute la plage demandee, pas seulement pour cette annee.
-  blocking_years <- intersect(ilostat_years, ilostat$year[ilostat$status != "OK"])
+  # OCDE : D9/D1 national, interpole entre les annees observees. Le builder
+  # s'arrete sans aucune observation francaise.
+  oecd_data <- load_source("oecd", load_oecd_idr_source)
+  oecd <- coverage(oecd_data, scope = "country")
+  oecd_fr <- nrow(oecd_data) > 0L && any(oecd_data$country == "FR")
 
   synthesis <- bts %>%
     select(year, status_bts = status, available_data_fr) %>%
-    left_join(select(ilostat, year, status_ilostat = status, available_data_row, available_data_countries), by = "year") %>%
+    left_join(select(oecd, year, available_data_row, available_data_countries), by = "year") %>%
     transmute(
       year,
-      status = if_else(status_bts == "OK" & status_ilostat == "OK", "OK", "NOK"),
+      status = if_else(status_bts == "OK" & oecd_fr, "OK", "NOK"),
       available_data_fr, available_data_row, available_data_countries
     )
 
@@ -111,14 +108,10 @@ check_idr_obs_accounts_output_data <- function(
   source_errors <- c(source_errors, figaro$source_errors)
   synthesis <- require_accounts_sources(synthesis, figaro$reports$figaro_main_aggregates)
 
-  reports <- c(list(bts = bts, ilostat = ilostat), figaro$reports, list(synthesis = synthesis))
+  reports <- c(list(bts = bts, oecd = oecd, ilostat = ilostat), figaro$reports, list(synthesis = synthesis))
 
-  if (length(blocking_years) > 0L) {
-    reports$blocking <- paste0(
-      "ILOSTAT publie sans indice FR valide pour : ",
-      paste(sort(blocking_years), collapse = ", "),
-      ". Le builder s'arrete si l'une de ces annees est demandee."
-    )
+  if (!oecd_fr) {
+    reports$blocking <- "OCDE : aucun D9/D1 francais. Le builder s'arrete."
   }
 
   # --- Rapports et erreurs de chargement --------------------------------------

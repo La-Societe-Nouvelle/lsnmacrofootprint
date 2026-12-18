@@ -173,7 +173,7 @@ delimites par des points-virgules.
 | GEQ | Remunerations horaires ILOSTAT par sexe et secteur. |
 | GHG | Eurostat, extension EDGAR/AEA et OCDE. |
 | HAZ | Productions totale (`ds-059359`) et vendue (`ds-059358`) PRODCOM, total UE officiel Eurostat `env_chmhaz`, production d'engrais FAOSTAT. |
-| IDR | Fichiers BTS de l'Insee et parts de remuneration ILOSTAT par decile. |
+| IDR | Fichiers BTS de l'Insee, rapports interdeciles des salaires OCDE (`DSD_EARNINGS@DEC_I`), parts de remuneration ILOSTAT par decile (repli hors OCDE). |
 | KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
 | MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse ; une source par serie pays x categorie. |
 | NRG | Comptes Eurostat (series ecartees : `nrg_excluded_eurostat_series()`), comptes ONS (Royaume-Uni) et Statistique Canada, donnees JRC 2015, comptes GES et production electrique Ember pour les autres pays. |
@@ -234,9 +234,8 @@ telechargement arrete le calcul (aucun ancien cache ni parite fixe de secours).
 les pourcentages donnent la couverture. Dans la synthese, une annee n'est `OK`
 que si chacune des entrees requises par le builder l'est aussi (fichiers FIGARO
 compris). Les conditions qui arretent un builder sont controlees :
-- IDR : indice ILOSTAT francais valide (quatre deciles, valeur finie et
-  positive) pour chaque annee ; le rapport `blocking` liste les annees publiees
-  sans indice francais, qui arretent le builder pour toute la plage demandee ;
+- IDR : fichiers BTS de chaque annee et au moins un D9/D1 francais OCDE
+  (rapport `blocking` sinon) ; ILOSTAT n'est pas bloquant ;
 - SOC : masse salariale URSSAF pour chaque branche francaise a NVA positive
   (rapport `urssaf_fr_complete`), part non marchande Eurostat
   (`eurostat_nonmarket`) et effectifs SIRENE (`sirene`) ;
@@ -519,6 +518,21 @@ Apres reprise des tendances pour les pays etrangers, les contraintes de
 monotonie (`cummin`/`cummax`) et les bornes par rapport a la base s'appliquent
 encore a ces pays. Le resultat final peut donc differer de la tendance. Pour GHG,
 la France suit la SNBC 3 sans ces contraintes.
+
+Les comptes IDR observes sont le rapport D9/D1 des salaires nets horaires par
+branche :
+- France : BTS de l'Insee, salaire annuel net au centre de sa tranche divise par
+  les heures. La tranche ouverte (50 000 EUR et plus) recoit la moyenne d'une loi
+  de Pareto ajustee par branche A38 et par annee sur les effectifs au-dessus de
+  40 000 et 50 000 EUR (`alpha = ln(N40/N50)/ln(1,25)`, moyenne
+  `50 000 x alpha/(alpha - 1)`), ou le coefficient national si la queue compte
+  moins de 30 salaries ;
+- autres pays : `IDR_FR(branche) x coefficient pays`, au minimum 1. Le
+  coefficient est le D9/D1 OCDE des salaires bruts a temps plein rapporte a celui
+  de la France, interpole entre les annees publiees. Hors OCDE, il vient de
+  l'indice ILOSTAT (D9 + D10)/(D1 + D2) relatif a la France, recale sur l'OCDE :
+  `coefficient = (indice relatif)^b`, `b` estime en log sur les pays et annees
+  couverts par les deux sources.
 
 Les comptes SOC observes mesurent la valeur ajoutee produite en France par les
 acteurs d'interet social : administrations publiques, institutions sans but

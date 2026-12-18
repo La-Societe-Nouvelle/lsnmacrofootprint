@@ -3,8 +3,16 @@
 #' ----------------------------------------------------------------------------------------------------
 #' Non-financial FIGARO accounts builder for pay gap index (IDR)
 #'
+#' Interdecile ratio D9/D1 of hourly net wages, by industry:
+#'   - France : Base Tous Salariés (BTS, Insee), open bracket valued by Pareto ;
+#'   - other countries : French ratio x national coefficient, i.e. the OECD
+#'     D9/D1 of gross earnings relative to France ; outside the OECD, the ILO
+#'     labour income ratio, recalibrated on the OECD (log-log).
+#'
 #' Main sources :
 #'   - Base Tous Salariés (BTS, Insee)
+#'   - OECD earnings decile ratios (DSD_EARNINGS@DEC_I)
+#'   - ILOSTAT labour income shares by decile (LAP_2LID_QTL_RT_A)
 #'
 #' Disposinibilité des données BTS : https://www.insee.fr/fr/recherche/recherche-statistiques?q=base+tous+salari%C3%A9s&debut=0&idprec=8730395&categorie=1&collection=4
 #'
@@ -99,6 +107,11 @@ build_idr_obs_accounts <- function(
   if (verbose) cat("ILOSTAT data loaded\n")
 
   # -------------------------------------------------------------------
+  # OECD data
+
+  oecd_data <- load_oecd_idr_source(use_temp_data = use_temp_data, verbose = verbose)
+
+  # -------------------------------------------------------------------
   # Building FIGARO accounts
 
   if (verbose) cat("Building FIGARO accounts...\n")
@@ -122,33 +135,69 @@ build_idr_obs_accounts <- function(
     rename(base_country = country) %>%
     select(year, base_country, industry, interdecile_range)
 
-  countries_pay_gap_index <- ilostat_data %>%
+  # -------------------------
+  # National coefficients
+
+  # OECD D9/D1, interpolated between observed years (constant beyond)
+  oecd_ratio <- oecd_data %>%
+    transmute(country, observed_year = as.integer(year), value) %>%
+    group_by(country) %>%
+    reframe(
+      year = as.integer(years$year),
+      ratio = if (n_distinct(observed_year) > 1) {
+        approx(observed_year, value, xout = as.integer(years$year), rule = 2)$y
+      } else {
+        rep(value[1], nrow(years))
+      }
+    ) %>%
+    mutate(year = as.character(year))
+
+  if (any(!years$year %in% oecd_ratio$year[oecd_ratio$country == "FR"])) {
+    stop("ERROR - Missing OECD D9/D1 for France (IDR)")
+  }
+
+  oecd_coef <- oecd_ratio %>%
+    group_by(year) %>%
+    mutate(coef = ratio / ratio[country == "FR"]) %>%
+    ungroup() %>%
+    select(year, country, coef)
+
+  # ILO (D9 + D10) / (D1 + D2), relative to France
+  ilo_ratio <- ilostat_data %>%
+    distinct(year, country, decile, .keep_all = TRUE) %>%
     pivot_wider(
       names_from = decile,
       values_from = value
     ) %>%
     mutate(
-      pay_gap_index = round((DCL_DECILE_09 + DCL_DECILE_10) / (DCL_DECILE_01 + DCL_DECILE_02), digits = 2) # /!\ definition differs
-    )
-
-  # Reference francaise requise pour chaque annee ILOSTAT retenue
-  fr_reference <- countries_pay_gap_index %>%
-    filter(country == "FR", is.finite(pay_gap_index), pay_gap_index > 0) %>%
-    count(year)
-  missing_fr_years <- setdiff(unique(countries_pay_gap_index$year), fr_reference$year[fr_reference$n == 1])
-  if (length(missing_fr_years) > 0) {
-    stop(
-      "ERROR - Missing or invalid ILOSTAT FR deciles (IDR) for year(s): ",
-      paste(sort(missing_fr_years), collapse = ", ")
-    )
-  }
-
-  countries_idr_coef <- countries_pay_gap_index %>%
-    group_by(year) %>%
-    mutate(
-      coef = pay_gap_index / pay_gap_index[country == "FR"]
+      pay_gap_index = (DCL_DECILE_09 + DCL_DECILE_10) / (DCL_DECILE_01 + DCL_DECILE_02)
     ) %>%
+    filter(is.finite(pay_gap_index), pay_gap_index > 0) %>%
+    group_by(year) %>%
+    filter(any(country == "FR")) %>%
+    mutate(ilo_ratio = pay_gap_index / pay_gap_index[country == "FR"]) %>%
     ungroup() %>%
+    select(year, country, ilo_ratio)
+
+  # ILO recalibrated on the OECD: log(OECD ratio) = b x log(ILO ratio), on the
+  # observed OECD values only (not interpolated)
+  calibration <- oecd_data %>%
+    group_by(year) %>%
+    filter(any(country == "FR")) %>%
+    mutate(oecd_ratio = value / value[country == "FR"]) %>%
+    ungroup() %>%
+    inner_join(ilo_ratio, by = c("year", "country")) %>%
+    filter(country != "FR")
+
+  ilo_exponent <- unname(coef(lm(log(oecd_ratio) ~ 0 + log(ilo_ratio), data = calibration)))
+
+  if (verbose) cat("ILO recalibration exponent:", round(ilo_exponent, 3), "on", nrow(calibration), "country-years\n")
+
+  countries_idr_coef <- ilo_ratio %>%
+    transmute(year, country, coef = ilo_ratio^ilo_exponent) %>%
+    filter(!country %in% oecd_coef$country) %>%
+    bind_rows(oecd_coef) %>%
+    filter(year %in% years$year) %>%
     select(year, country, coef)
 
   # IDR accounts data for each FIGARO Country/Industry
@@ -156,7 +205,7 @@ build_idr_obs_accounts <- function(
   raw_idr_accounts <- bts_idr_fr %>%
     merge(countries_idr_coef) %>% # by year
     mutate(
-      value = round(interdecile_range * coef, digits = 2),
+      value = round(pmax(interdecile_range * coef, 1), digits = 2),
       flag = ifelse(country == "FR", "", "e")
     ) %>%
     select(year, country, industry, value, flag)

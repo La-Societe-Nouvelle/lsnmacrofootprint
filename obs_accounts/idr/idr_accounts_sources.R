@@ -3,7 +3,7 @@
 # Sources partagees : les conversions et repartitions finales restent au builder.
 
 # =============================================================================
-# 1. ILOSTAT : parts de remuneration par decile
+# 1. ILOSTAT : parts de remuneration par decile (repli hors OCDE)
 # =============================================================================
 
 load_ilostat_idr_source <- function(
@@ -133,14 +133,47 @@ load_bts_idr_source <- function(
 
   # --- Preparation statistique conservee du producteur ------------------------
 
+  # Tranche ouverte (50 000 EUR et plus) : moyenne d'une loi de Pareto ajustee
+  # sur la queue de chaque branche A38 et annee, N(>= 40 000) / N(>= 50 000) :
+  #   alpha = ln(N40 / N50) / ln(50 000 / 40 000) ; moyenne = 50 000 x alpha / (alpha - 1)
+  # Coefficient national si la queue compte moins de 30 salaries ou si alpha <= 1,2.
+  pareto_tail <- function(
+    data
+  ) {
+    data %>%
+      summarise(
+        n_40k = sum(TRNNETO >= 22),
+        n_50k = sum(TRNNETO == 23),
+        .groups = "drop"
+      ) %>%
+      mutate(alpha = log(n_40k / n_50k) / log(50000 / 40000))
+  }
+
+  national_tail <- bts_raw_data %>%
+    group_by(year) %>%
+    pareto_tail() %>%
+    select(year, alpha_national = alpha)
+
+  open_bracket <- bts_raw_data %>%
+    group_by(year, A38) %>%
+    pareto_tail() %>%
+    left_join(national_tail, by = "year") %>%
+    mutate(
+      alpha = if_else(is.finite(alpha) & alpha > 1.2 & n_50k >= 30, alpha, alpha_national),
+      top_net_pay = 50000 * alpha / (alpha - 1)
+    ) %>%
+    select(year, A38, top_net_pay)
+
   bts_data <- bts_raw_data %>%
     merge(metadata_trnneto) %>%
+    left_join(open_bracket, by = c("year", "A38")) %>%
+    mutate(NETO = if_else(TRNNETO == 23, top_net_pay, NETO)) %>%
     # Format
     mutate(
       country = "FR",
       branch = A38,
       working_hours = NBHEUR_TOT,
-      net_pay = NETO # Milieu de la tranche de rémunération nette
+      net_pay = NETO # Milieu de la tranche de rémunération nette (Pareto pour la tranche ouverte)
     ) %>%
     filter(
       branch %in% figaro_industries$branch
@@ -148,4 +181,44 @@ load_bts_idr_source <- function(
     select(year, country, branch, working_hours, net_pay)
 
   bts_data
+}
+
+# =============================================================================
+# 3. OCDE : rapport interdecile D9/D1 des salaires bruts (temps plein)
+# =============================================================================
+# Valeurs nationales observees, toutes annees (l'interpolation reste au builder).
+
+load_oecd_idr_source <- function(
+  years = NULL,
+  use_temp_data = TRUE,
+  verbose = FALSE,
+  allow_download = TRUE
+) {
+
+  raw_data <- read_accounts_source_cache(
+    file.path(download_dir, "oecd_earnings_decile_ratios.csv"),
+    function() read.csv(
+      "https://sdmx.oecd.org/public/rest/data/OECD.ELS.SAE,DSD_EARNINGS@DEC_I,1.0/all?format=csvfile",
+      colClasses = "character"
+    ),
+    c("REF_AREA", "AGGREGATION_OPERATION", "SEX", "TIME_PERIOD", "OBS_VALUE"),
+    use_temp_data,
+    allow_download
+  )
+
+  raw_data %>%
+    filter(
+      AGGREGATION_OPERATION == "D9_1",
+      SEX == "_T",
+      is.finite(OBS_VALUE),
+      OBS_VALUE >= 1
+    ) %>%
+    mutate(
+      year = substr(TIME_PERIOD, 1, 4),
+      country = countrycode(REF_AREA, "iso3c", "iso2c", warn = FALSE)
+    ) %>%
+    filter(!is.na(country)) %>%
+    group_by(year, country) %>%
+    summarise(value = mean(OBS_VALUE), .groups = "drop") %>%
+    select(year, country, value)
 }
