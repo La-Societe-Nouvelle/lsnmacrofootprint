@@ -69,6 +69,13 @@ check_soc_obs_accounts_output_data <- function(
 
   urssaf <- coverage(data, scope = "fr_industry", structural_zero_row = TRUE)
 
+  # Eurostat : part non marchande ; SIRENE : effectifs par famille (sans annee,
+  # situation a la date du stock, appliquee a toutes les annees).
+  nonmarket <- coverage(load_source("eurostat_nonmarket", load_eurostat_soc_nonmarket_source), scope = "fr_industry")
+  sirene_data <- load_source("sirene", load_sirene_soc_source)
+  if (nrow(sirene_data) > 0L) sirene_data <- crossing(sirene_data, year = years)
+  sirene <- coverage(sirene_data, scope = "fr_industry")
+
   # Agregats FIGARO : NVA francaise a laquelle s'applique la part ESS.
   figaro <- check_figaro_accounts_sources(years, refresh_sources, verbose)
   source_errors <- c(source_errors, figaro$source_errors)
@@ -97,10 +104,10 @@ check_soc_obs_accounts_output_data <- function(
     }, character(1), USE.NAMES = FALSE)
   )
 
-  synthesis <- require_accounts_sources(urssaf, complete_fr, figaro$reports$figaro_main_aggregates)
+  synthesis <- require_accounts_sources(urssaf, nonmarket, sirene, complete_fr, figaro$reports$figaro_main_aggregates)
 
   reports <- c(
-    list(urssaf = urssaf, urssaf_fr_complete = complete_fr),
+    list(urssaf = urssaf, eurostat_nonmarket = nonmarket, sirene = sirene, urssaf_fr_complete = complete_fr),
     figaro$reports,
     list(synthesis = synthesis)
   )

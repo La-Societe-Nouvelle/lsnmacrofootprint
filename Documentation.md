@@ -177,7 +177,7 @@ delimites par des points-virgules.
 | KNW | Depenses ANBERD, frais de personnel de R&D Eurostat, couts de formation Eurostat CVT et agregats OCDE STAN. |
 | MAT | Extraction domestique Eurostat `env_ac_mfa` (pays europeens) et UNEP (export detaille `mfa13`), par categorie et sous-categorie de biomasse ; une source par serie pays x categorie. |
 | NRG | Comptes Eurostat (series ecartees : `nrg_excluded_eurostat_series()`), comptes ONS (Royaume-Uni) et Statistique Canada, donnees JRC 2015, comptes GES et production electrique Ember pour les autres pays. |
-| SOC | Masses salariales URSSAF, dont le champ ESS. |
+| SOC | Masses salariales URSSAF (champ ESS), production non marchande Eurostat (`naio_10_cp15`), stock SIRENE des unites legales. |
 | WAS | Production de dechets Eurostat et OCDE (une source par serie, Russie OCDE ecartee) ; extraction UNEP pour les industries extractives. |
 | WAT | Prelevements d'eau OCDE ; AQUASTAT (Banque mondiale) et production thermique Ember pour les pays absents de l'OCDE. |
 
@@ -238,7 +238,8 @@ compris). Les conditions qui arretent un builder sont controlees :
   positive) pour chaque annee ; le rapport `blocking` liste les annees publiees
   sans indice francais, qui arretent le builder pour toute la plage demandee ;
 - SOC : masse salariale URSSAF pour chaque branche francaise a NVA positive
-  (rapport `urssaf_fr_complete`) ;
+  (rapport `urssaf_fr_complete`), part non marchande Eurostat
+  (`eurostat_nonmarket`) et effectifs SIRENE (`sirene`) ;
 - KNW : taux de change par zone et par annee (`exchange_rates`), part BERD des
   frais de personnel lisible ;
 - NRG : sources JRC, ONS et Statistique Canada lisibles, comptes GES et donnees
@@ -519,8 +520,34 @@ monotonie (`cummin`/`cummax`) et les bornes par rapport a la base s'appliquent
 encore a ces pays. Le resultat final peut donc differer de la tendance. Pour GHG,
 la France suit la SNBC 3 sans ces contraintes.
 
-Pour les comptes SOC observes, une masse salariale totale nulle ou negative
-donne une part ESS de zero.
+Les comptes SOC observes mesurent la valeur ajoutee produite en France par les
+acteurs d'interet social : administrations publiques, institutions sans but
+lucratif, economie sociale et solidaire (ESS) et societes a mission. Les branches
+etrangeres valent zero par definition. Pour chaque branche francaise :
+
+```text
+part = p + (1 - p) x s
+```
+
+- `p` : part non marchande de la production (P13 / P1, tableau des ressources
+  Eurostat `naio_10_cp15`) : administrations publiques et ISBLSM. Les annees
+  non publiees reprennent la derniere part connue.
+- `s` : part de l'ESS et des societes a mission dans la partie marchande :
+  - part ESS de la masse salariale privee URSSAF (regime general ; une masse
+    salariale totale nulle ou negative donne zero) ;
+  - plus les unites hors URSSAF, en effectifs SIRENE (centre de la tranche) :
+    ESS du regime agricole (cooperatives agricoles, CUMA, Credit Agricole,
+    assurance mutuelle agricole...), societes commerciales de l'ESS (a partir de
+    2015) et societes a mission (a partir de 2020) ;
+  - pour l'agriculture (A01-A03), absente de l'URSSAF : part SIRENE de l'ESS.
+
+Limites : la situation SIRENE (statut, effectifs) est celle du stock et vaut pour
+toutes les annees ; la part non marchande inclut les associations non marchandes,
+deja comptees dans l'ESS (legere surestimation, surtout S94, Q87_88 et R) ; les
+parts de masse salariale ou d'effectifs servent d'approximation des parts de
+valeur ajoutee ; les effectifs des societes a mission sont rarement renseignes
+dans SIRENE. Les agrements ESUS ne sont pas suivis : la plupart des entreprises
+agreees relevent deja de l'ESS.
 
 Les comptes WAT observes sont exprimes en milliers de metres cubes (`THS_M3`).
 La consommation d'eau correspond a l'eau qui n'est pas restituee sans
