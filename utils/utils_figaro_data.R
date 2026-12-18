@@ -69,6 +69,19 @@ load_figaro_data_from_remote <- function(
   }
 
   # --------------------------------------------------
+  # Merchandise purchases (marchandises du commerce)
+  # Facultatif : sans ces fichiers, les empreintes UC n'incluent pas les
+  # marchandises.
+
+  for (year_i in years) {
+    filename <- paste0("figaro_merchandise_purchases_", year_i, ".parquet")
+    tryCatch(
+      download_figaro_file(filename, verbose),
+      error = function(e) warning(conditionMessage(e), call. = FALSE)
+    )
+  }
+
+  # --------------------------------------------------
   # NA prices
 
   download_figaro_file("figaro_na_prices.parquet", verbose)

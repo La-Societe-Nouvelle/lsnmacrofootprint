@@ -623,8 +623,9 @@ load_figaro_data_from_remote(years = 2010:2030, verbose = TRUE)
 
 `load_figaro_data_from_remote()` obtient les liens de telechargement depuis
 `https://api.sinese.fr/v2/figarodata/`. Pour chaque annee, il telecharge les
-agregats principaux, consommations intermediaires et consommations de capital,
-puis le fichier commun `figaro_na_prices.parquet`. Il ecrit dans `data_figaro`
+agregats principaux, consommations intermediaires, consommations de capital et
+achats de marchandises du commerce (facultatifs : un fichier indisponible donne un
+avertissement), puis le fichier commun `figaro_na_prices.parquet`. Il ecrit dans `data_figaro`
 et remplace les fichiers demandes s'ils existent deja. Aucun acces a la base de
 donnees n'est necessaire. Un sous-ensemble d'annees suffit pour un calcul isole, comme
 l'exemple ECO 2024 du README; les tendances necessitent aussi les annees futures.
@@ -666,6 +667,52 @@ Pour chaque annee, `build_footprints()`:
 4. applique les vecteurs d'impacts directs;
 5. produit les footprints par pays, branche et agregat;
 6. retourne les footprints en memoire.
+
+Agregats produits, en deux variantes :
+
+| Agregat | Empreinte par euro de |
+| --- | --- |
+| `PRD` | production |
+| `IC` | consommations intermediaires |
+| `CFC` | consommation de capital fixe |
+| `NVA`, `GVA` | valeur ajoutee nette, brute |
+
+- `_MC` (macro-coherent) : les achats d'une branche a elle-meme sont retires, les
+  impacts s'additionnent sans double compte.
+- `_UC` (unit-coherent) : ces achats sont conserves ; a utiliser pour comparer une
+  entreprise a sa branche.
+
+Les empreintes `_UC` incluent les marchandises (biens achetes pour la revente), de
+la meme facon pour toutes les branches, comme dans les comptes d'une entreprise :
+- `IC_UC` couvre les consommations intermediaires et les marchandises ;
+- `PRD_UC` couvre les impacts directs et amont (consommations intermediaires,
+  capital fixe, marchandises), par euro de chiffre d'affaires (production +
+  marchandises ; egal a la production sans marchandises).
+
+Avec `MER` les achats de marchandises et `MER_UC` leur empreinte (moyenne des
+`PRD_UC` des fournisseurs, ponderee par les achats) :
+
+```text
+IC_UC  = (IC_UC x IC + MER_UC x MER) / (IC + MER)
+PRD_UC = (IC_UC x IC + MER_UC x MER + CFC_UC x CFC + NVA_UC x NVA) / (PRD + MER)
+```
+
+Un fournisseur qui revend lui-meme des marchandises les inclut dans son `PRD_UC`.
+Le systeme est resolu sur toutes les branches par une inverse de type Leontief :
+`p = (I - S)^-1 b`, avec `b` l'empreinte sans marchandises par euro de chiffre
+d'affaires et `S` la part du chiffre d'affaires de chaque acheteur (ligne) achetee
+en marchandises a chaque fournisseur (colonne).
+
+Les marchandises restent hors de la matrice `Z` et de l'inverse de Leontief
+principale, car FIGARO les compte deja comme ventes du producteur a l'utilisateur :
+les empreintes `_MC` ne changent pas. Les montants sont lus dans
+`figaro_merchandise_purchases_<annee>.parquet` (aujourd'hui, seul le commerce, G45,
+G46 et G47, y a des achats ; sa production FIGARO est sa marge). Sans ce fichier,
+la matrice des marchandises est nulle et les `_UC` sont calculees sans elles. Le
+`TOTAL` est la moyenne de chaque agregat ponderee par son montant (chiffre
+d'affaires pour `PRD_UC`, consommations intermediaires + marchandises pour `IC_UC`).
+Hors Eurostat, les montants de marchandises sont estimes par un ratio moyen :
+niveaux indicatifs.
 
 Pour calculer et enregistrer les series observees, tendancielles et cibles
 disponibles d'un indicateur:

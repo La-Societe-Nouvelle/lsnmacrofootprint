@@ -8,7 +8,9 @@
 #      direct impact vectors.
 #   2. Convert these inputs into per‑branch footprints, then aggregate to
 #      broader sector totals.
-#   3. Optionally apply price adjustment, then return a consolidated data
+#   3. Add goods purchased for resale (merchandise) to the unit-coherent
+#      footprints of purchases (IC_UC) and production (PRD_UC).
+#   4. Optionally apply price adjustment, then return a consolidated data
 #      frame of footprints by indicator, year, and aggregate.
 # Then returning a consolidated data frame of footprints for each indicator, year, and aggregate.
 
@@ -20,7 +22,44 @@ build_footprints <- function(
   # --------------------------------------------------
   # Utils
 
-  # ...
+  # Read a FIGARO table (use x resource) as a matrix: resources in rows, uses in
+  # columns, both in alphabetical order. The matrix is filled directly: reshaping
+  # the 10 million rows with pivot_wider() requires several GB of memory.
+  # With dimnames, the table may be partial (missing cells = 0) or missing (zero
+  # matrix, with a warning).
+  read_figaro_matrix <- function(
+    path,
+    dimnames = NULL
+  ) {
+    if (!is.null(dimnames) && !file.exists(path)) {
+      warning("Missing ", basename(path), ": matrix set to zero.", call. = FALSE)
+      return(matrix(0, length(dimnames[[1]]), length(dimnames[[2]]), dimnames = dimnames))
+    }
+
+    data <- read_parquet(
+      path,
+      col_select = c("use_country", "use_industry", "resource_country", "resource_industry", "value")
+    )
+    use_id <- paste0(data$use_country, "_", data$use_industry)
+    resource_id <- paste0(data$resource_country, "_", data$resource_industry)
+    if (is.null(dimnames)) {
+      ids <- list(arrange(tibble(id = unique(resource_id)), id)$id, arrange(tibble(id = unique(use_id)), id)$id)
+      if (nrow(data) != length(ids[[1]]) * length(ids[[2]])) {
+        stop("Incomplete or duplicated cells in ", basename(path))
+      }
+      matrix_data <- matrix(NA_real_, length(ids[[1]]), length(ids[[2]]), dimnames = ids)
+    } else {
+      ids <- dimnames
+      if (anyNA(match(resource_id, ids[[1]])) || anyNA(match(use_id, ids[[2]])) ||
+          anyDuplicated(paste(resource_id, use_id)) > 0 || anyNA(data$value) || any(data$value < 0)) {
+        stop("Unknown, duplicated, missing or negative cells in ", basename(path))
+      }
+      matrix_data <- matrix(0, length(ids[[1]]), length(ids[[2]]), dimnames = ids)
+    }
+
+    matrix_data[cbind(match(resource_id, ids[[1]]), match(use_id, ids[[2]]))] <- data$value
+    matrix_data
+  }
 
   # --------------------------------------------------
   # Metadata
@@ -109,43 +148,27 @@ build_footprints <- function(
     intermediate_inputs_filename <- paste0("figaro_intermediate_inputs_", year_i, ".parquet")
     intermediate_inputs_filepath <- file.path("data_figaro/", intermediate_inputs_filename)
 
-    intermediate_inputs <- read_parquet(intermediate_inputs_filepath) %>%
-      mutate(
-        use_id = paste0(use_country, "_", use_industry),
-        resource_id = paste0(resource_country, "_", resource_industry)
-      ) %>%
-      select(use_id, resource_id, value)
-
     # Capital use
 
     capital_use_filename <- paste0("figaro_capital_use_", year_i, ".parquet")
     capital_use_filepath <- file.path("data_figaro/", capital_use_filename)
 
-    capital_use <- read_parquet(capital_use_filepath) %>%
-      mutate(
-        use_id = paste0(use_country, "_", use_industry),
-        resource_id = paste0(resource_country, "_", resource_industry)
-      ) %>%
-      select(use_id, resource_id, value)
+    # Merchandise purchases
+
+    merchandise_purchases_filename <- paste0("figaro_merchandise_purchases_", year_i, ".parquet")
+    merchandise_purchases_filepath <- file.path("data_figaro/", merchandise_purchases_filename)
 
     # -------------------------
     # Matrixes
 
-    # Intermediata inputs (Z)
-    z <- intermediate_inputs %>%
-      select(use_id, resource_id, value) %>%
-      arrange(use_id, resource_id) %>%
-      pivot_wider(names_from = "use_id") %>%
-      column_to_rownames("resource_id") %>%
-      as.matrix()
+    # Intermediate inputs (Z)
+    z <- read_figaro_matrix(intermediate_inputs_filepath)
 
     # Capital use (K)
-    k <- capital_use %>%
-      select(use_id, resource_id, value) %>%
-      arrange(use_id, resource_id) %>%
-      pivot_wider(names_from = "use_id") %>%
-      column_to_rownames("resource_id") %>%
-      as.matrix()
+    k <- read_figaro_matrix(capital_use_filepath)
+
+    # Merchandise purchases (MER)
+    mer_purchases <- read_figaro_matrix(merchandise_purchases_filepath, dimnames(z))
 
     # Production (X)
     x <- main_aggregates %>%
@@ -163,6 +186,9 @@ build_footprints <- function(
     # Consumptions of fixed capital
     cfc <- colSums(k)
     cfc[cfc < 0] <- 0
+
+    # Merchandise purchases
+    mer <- colSums(mer_purchases)
 
     # Gross value added
     gva <- x - ic
@@ -227,6 +253,8 @@ build_footprints <- function(
       dir.create(dirname(matrix_filepath), showWarnings = FALSE, recursive = TRUE)
       write_parquet(matrix_l, matrix_filepath)
       writeLines(leontief_fingerprint, fingerprint_filepath)
+      rm(a, l, matrix_l)
+      gc()
     }
 
     l <- read_parquet(matrix_filepath) %>%
@@ -358,7 +386,7 @@ build_footprints <- function(
     # -------------------------
     # ic contribution
 
-    contribution_z_uc <- t(unlist(c)) %*% sweep(l %*% z_x, 2, diag(l), `/`)
+    contribution_z_uc <- t(unlist(c)) %*% contribution_z_cal
     contribution_z_uc[is.na(contribution_z_uc) | is.infinite(contribution_z_uc)] <- 0
 
     indirect_impacts_ic_uc <- as.numeric(contribution_z_uc) * as.numeric(x)
@@ -371,7 +399,7 @@ build_footprints <- function(
     # -------------------------
     # cfc contribution
 
-    contribution_k_uc <- t(unlist(c)) %*% sweep(l %*% k_x, 2, diag(l), `/`)
+    contribution_k_uc <- t(unlist(c)) %*% contribution_k_cal
     contribution_k_uc[is.na(contribution_k_uc) | is.infinite(contribution_k_uc)] <- 0
 
     indirect_impacts_cfc_uc <- as.numeric(contribution_k_uc) * as.numeric(x)
@@ -402,6 +430,24 @@ build_footprints <- function(
     prd_uc_fpt  <- case_when(
       x > 0 ~ (ic_uc_fpt * ic + cfc_uc_fpt * cfc + nva_uc_fpt * nva) / x,
       TRUE    ~ 0
+    )
+
+    # -------------------------
+    # merchandise contribution
+
+    # PRD_UC, including the goods purchased for resale
+    turnover <- x + mer
+    s <- sweep(t(mer_purchases), 1, turnover, `/`)
+    s[is.na(s)] <- 0
+
+    prd_uc_fpt <- as.numeric(solve(diag(length(turnover)) - s, ifelse(turnover > 0, prd_uc_fpt * x / turnover, 0)))
+    rm(s)
+
+    indirect_impacts_mer_uc <- as.numeric(t(mer_purchases) %*% prd_uc_fpt)
+
+    ic_uc_fpt <- case_when(
+      ic + mer > 0 ~ (ic_uc_fpt * ic + indirect_impacts_mer_uc) / (ic + mer),
+      TRUE         ~ 0
     )
 
     # --------------------------------------------------------------------
@@ -442,6 +488,7 @@ build_footprints <- function(
 
     # --------------------------------------------------------------------
     # Footprint for all activities (TOTAL)
+    # PRD_UC and IC_UC are weighted including merchandise purchases.
 
     macro_total_fpt <- macro_fpt_raw %>%
       mutate(
@@ -451,6 +498,9 @@ build_footprints <- function(
         main_aggregates,
         by.x = c("year", "country", "industry", "aggregate_base"),
         by.y = c("year", "country", "industry", "aggregate")
+      ) %>%
+      mutate(
+        amount = amount + if_else(aggregate %in% c("PRD_UC", "IC_UC"), mer[id], 0)
       ) %>%
       group_by(serie_id, indic, country, year, aggregate) %>%
       reframe(
@@ -490,6 +540,14 @@ build_footprints <- function(
     if (verbose) print(macro_fpt %>% filter(country == "FR", aggregate %in% c("PRD_MC", "PRD_UC")) %>% arrange(aggregate, industry) %>% as_tibble())
 
     footprints_data <- rbind(footprints_data, macro_fpt)
+
+    # Free the matrices of the year before loading the next one
+    rm(
+      z, k, mer_purchases, l, m, z_x, k_x,
+      contribution_z_cal, contribution_z_mc, contribution_z_uc,
+      contribution_k_cal, contribution_k_mc, contribution_k_uc
+    )
+    gc()
   }
 
   return(footprints_data)
